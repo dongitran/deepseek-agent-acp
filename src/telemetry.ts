@@ -628,6 +628,8 @@ export interface TurnSpanHandle {
   recordUsage(usage: DeepSeekUsage): void;
   /** How many model calls the wrap-up of a stopped turn made: `deepseek.wrapup.iterations` on the turn's span. */
   recordWrapup(iterations: number): void;
+  /** How many times the turn was asked to post an answer it only wrote (ACP_REPLY_NUDGES): `deepseek.reply_nudges`. */
+  recordReplyNudges(nudges: number): void;
   end(
     status: 'OK' | 'ERROR' | 'CANCELLED',
     outputOrError?: string,
@@ -1059,6 +1061,10 @@ export function initTelemetry(options?: TelemetryOptions): TelemetryService | nu
 
           recordWrapup(iterations: number): void {
             rootSpan.setAttribute('deepseek.wrapup.iterations', iterations);
+          },
+
+          recordReplyNudges(nudges: number): void {
+            rootSpan.setAttribute('deepseek.reply_nudges', nudges);
           },
 
           recordUsage(usage: DeepSeekUsage): void {

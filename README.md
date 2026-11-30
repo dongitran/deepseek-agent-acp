@@ -138,6 +138,7 @@ deepseek-agent-acp
 | `ACP_SYSTEM_PROMPT_FILE` | `./system-prompt.md` | Path to custom system instructions. |
 | `ACP_MAX_ITERATIONS` | `15` (`25` for coder/builder) | Maximum model calls in one `session/prompt` turn, a positive integer (`BUZZ_MAX_ITERATIONS` is the fallback); a turn it stops still gets the wrap-up's `ACP_WRAPUP_ITERATIONS` calls. Every tool call costs one iteration, so an agent that stays in one turn for minutes (a meeting call that loops on `meeting_wait`) must raise it. |
 | `ACP_WRAPUP_ITERATIONS` | `2` | Model calls a turn still gets after the circuit breaker or the iteration limit stopped it, so the model can tell the person why: an integer from 0 to 5, `0` turns the wrap-up off. See [When the adapter stops a turn](#when-the-adapter-stops-a-turn). |
+| `ACP_REPLY_NUDGES` | `1` | How many times a turn that answers a Buzz event and ends with an answer in its own text, having posted nothing, is asked to post it: an integer from 0 to 3, `0` turns it off. See [When a turn ends without posting](#when-a-turn-ends-without-posting). |
 | `MCP_TOOL_TIMEOUT_MS` | `60000` | How long one MCP tool call may run (ms), a positive integer up to 2147483647. It is the MCP request's own timeout: at that bound the call ends with the error `Tool execution timed out after <ms>ms` and the server is told to stop it (`notifications/cancelled`). Up to 0.5.1 the SDK's default of 60 s cut every longer value to 60 s. |
 | `OTEL_*`, `PHOENIX_*` | *(unset: no tracing)* | Tracing to Arize Phoenix and what it records: see [Tracing](#-tracing-opentelemetry--arize-phoenix). |
 
@@ -238,6 +239,25 @@ and then stop.
   nothing answered is taken out. A `session/cancel` during the wrap-up, even while one of its tool calls runs, rolls the
   whole turn back, as for any cancelled turn.
 - `ACP_WRAPUP_ITERATIONS=0` ends a stopped turn at once, as 0.4.0 did.
+
+### When a turn ends without posting
+
+A model can also finish a turn on its own and still leave the person without a word: it writes its whole answer as the
+turn's text and never calls its reply tool. A client such as buzz-acp relays that text to nobody. On 2026-11-30 a meeting
+twin on `deepseek-flash` did so in two turns of three of a text eval (replays of the recorded calls: about one answer in
+twelve at temperature 0, with or without notes from its memory). Since 0.7.0 the adapter asks the model to post it:
+
+- **When.** The turn answers a Buzz event (its prompt names an `Event ID:`, as buzz-acp's envelope does), no tool call of
+  the turn posted a message (a Buzz event id in its output, as the wrap-up reads it), the model's last answer has text,
+  and the turn has a call left under its iteration limit. A prompt that is no Buzz event is a client that shows the text,
+  and an answer with no text is silence the model chose: neither is asked.
+- **How.** One user message from the adapter, starting with `[deepseek-agent-acp: nothing posted]`: the answer reached
+  nobody; post it the way you normally answer, then stop. It names no tool. The unposted answer stays in the history
+  before it, so the model posts what it wrote. Up to `ACP_REPLY_NUDGES` (default 1) such messages a turn; a model that
+  still posts nothing ends the turn as before, with `end_turn`, and stderr says so (`[REPLY NUDGE]`).
+- **Trace.** The turn's span carries `deepseek.reply_nudges`, the number of nudges, and links the post they brought as any
+  reply (`nostr.posted_event_id`).
+- `ACP_REPLY_NUDGES=0` ends such a turn at once, as 0.6.0 did.
 
 ---
 

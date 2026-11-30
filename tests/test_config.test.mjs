@@ -13,7 +13,8 @@ const {
   resolveFallbackModel,
   resolveToolTimeoutMs,
   resolveMaxRetries,
-  resolveWrapupIterations
+  resolveWrapupIterations,
+  resolveReplyNudges
 } = await import(path.resolve(__dirname, '../dist/config.js'));
 
 // ---------------------------------------------------------------------------
@@ -297,6 +298,29 @@ test('resolveWrapupIterations: anything else falls back to 2 with a warning nami
     assert.equal(resolved.iterations, 2, `"${bad}" must not be accepted`);
     assert.equal(resolved.warnings.length, 1);
     assert.match(resolved.warnings[0], /ACP_WRAPUP_ITERATIONS/);
+    assert.ok(resolved.warnings[0].includes(`"${bad}"`), 'the warning quotes the value it ignored');
+  }
+});
+
+test('resolveReplyNudges: unset or empty is 1, with no warning', () => {
+  assert.deepEqual(resolveReplyNudges({}), { nudges: 1, warnings: [] });
+  assert.deepEqual(resolveReplyNudges({ ACP_REPLY_NUDGES: '' }), { nudges: 1, warnings: [] });
+  assert.deepEqual(resolveReplyNudges({ ACP_REPLY_NUDGES: '  ' }), { nudges: 1, warnings: [] });
+});
+
+test('resolveReplyNudges: 0 turns the nudge off and 1..3 are honoured (spaces trimmed)', () => {
+  assert.deepEqual(resolveReplyNudges({ ACP_REPLY_NUDGES: '0' }), { nudges: 0, warnings: [] });
+  assert.deepEqual(resolveReplyNudges({ ACP_REPLY_NUDGES: '1' }), { nudges: 1, warnings: [] });
+  assert.deepEqual(resolveReplyNudges({ ACP_REPLY_NUDGES: ' 2 ' }), { nudges: 2, warnings: [] });
+  assert.deepEqual(resolveReplyNudges({ ACP_REPLY_NUDGES: '3' }), { nudges: 3, warnings: [] });
+});
+
+test('resolveReplyNudges: anything else falls back to 1 with a warning naming the variable', () => {
+  for (const bad of ['4', '10', '-1', '1.5', '01', 'one', '1e1']) {
+    const resolved = resolveReplyNudges({ ACP_REPLY_NUDGES: bad });
+    assert.equal(resolved.nudges, 1, `"${bad}" must not be accepted`);
+    assert.equal(resolved.warnings.length, 1);
+    assert.match(resolved.warnings[0], /ACP_REPLY_NUDGES/);
     assert.ok(resolved.warnings[0].includes(`"${bad}"`), 'the warning quotes the value it ignored');
   }
 });

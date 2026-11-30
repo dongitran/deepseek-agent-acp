@@ -40,6 +40,7 @@ import {
   resolveIterationLimit,
   resolveMaxRetries,
   resolveReasoningParams,
+  resolveReplyNudges,
   resolveRequestTimeoutMs,
   resolveToolTimeoutMs,
   resolveWrapupIterations
@@ -71,6 +72,7 @@ import {
   describeTurnStop,
   isRepeatOfFailedCall,
   refusedToolError,
+  replyNudgeNotice,
   stopMessageOf,
   stopReasonOf,
   wrapupNotice,
@@ -176,6 +178,7 @@ const FIRST_EVENT_TIMEOUT = resolveFirstEventTimeoutMs(process.env);
 const FALLBACK = resolveFallbackModel(process.env, MODEL);
 const MAX_RETRIES = resolveMaxRetries(process.env);
 const WRAPUP = resolveWrapupIterations(process.env);
+const REPLY_NUDGES = resolveReplyNudges(process.env);
 const TOOL_TIMEOUT = resolveToolTimeoutMs(process.env);
 for (const warning of [
   ...REASONING.warnings,
@@ -185,6 +188,7 @@ for (const warning of [
   ...FALLBACK.warnings,
   ...MAX_RETRIES.warnings,
   ...WRAPUP.warnings,
+  ...REPLY_NUDGES.warnings,
   ...TOOL_TIMEOUT.warnings
 ]) {
   console.warn(warning);
@@ -195,7 +199,8 @@ console.info(
     `request_timeout_ms=${REQUEST_TIMEOUT.timeoutMs.toString()} ` +
     `first_event_timeout_ms=${FIRST_EVENT_TIMEOUT.timeoutMs.toString()} fallback_model=${FALLBACK.model ?? 'none'} ` +
     `max_retries=${MAX_RETRIES.retries.toString()} ` +
-    `wrapup_iterations=${WRAPUP.iterations.toString()} tool_timeout_ms=${TOOL_TIMEOUT.timeoutMs.toString()}`
+    `wrapup_iterations=${WRAPUP.iterations.toString()} reply_nudges=${REPLY_NUDGES.nudges.toString()} ` +
+    `tool_timeout_ms=${TOOL_TIMEOUT.timeoutMs.toString()}`
 );
 // The trace settings matter only when spans are exported (an OTLP endpoint is set).
 if (telemetryService) {
@@ -1145,6 +1150,12 @@ async function handleSessionPrompt(id?: string | number, params?: Record<string,
   let iteration = 0;
   // Set when the breaker stops the loop; a loop that ends otherwise has used every iteration.
   let stop: TurnStop | null = null;
+  // A turn that answers a Buzz event reaches the person only through a post (a tool whose output holds the posted event
+  // id): a client such as buzz-acp relays no text the agent writes. `posted` says one of its tool calls posted, `nudged`
+  // how many times it was asked to post an answer it only wrote (ACP_REPLY_NUDGES).
+  const answersBuzzEvent = Boolean(nostrMeta.eventId);
+  let posted = false;
+  let nudged = 0;
 
   try {
     // The tool list comes first and may wait on a slow or reconnecting server: a cancel cuts that wait short too.
@@ -1183,9 +1194,32 @@ async function handleSessionPrompt(id?: string | number, params?: Record<string,
           console.info(`[STEER] Session ${sessionId}: a steered message came during the last allowed call; kept for later.`);
           flushSteers(session);
         }
-        session.commit();
 
         const content = answer.accumulator.content || '';
+        // An answer the model only wrote reached nobody: ask it to post that answer while the turn has a call left. An
+        // empty answer is silence, which the model may choose, and a turn that posted has been heard.
+        if (answersBuzzEvent && !posted && content.trim() !== '' && nudged < REPLY_NUDGES.nudges && iteration < maxIterations) {
+          nudged++;
+          console.warn(
+            `[REPLY NUDGE] Session ${sessionId}: the turn ended without posting anything; asking the model to post ` +
+              `(${nudged.toString()}/${REPLY_NUDGES.nudges.toString()}).`
+          );
+          session.messages.push({ role: 'user', content: replyNudgeNotice() });
+          continue;
+        }
+        if (nudged > 0) {
+          turnHandle?.recordReplyNudges(nudged);
+          if (posted) {
+            console.info(`[REPLY NUDGE] Session ${sessionId}: posted after ${nudged.toString()} nudge(s).`);
+          } else {
+            console.warn(
+              `[REPLY NUDGE] Session ${sessionId}: still nothing posted after ${nudged.toString()} nudge(s); the turn ends ` +
+                'without an answer in the thread.'
+            );
+          }
+        }
+        session.commit();
+
         turnHandle?.end('OK', content);
         void telemetryService?.backgroundFlush();
 
@@ -1203,8 +1237,9 @@ async function handleSessionPrompt(id?: string | number, params?: Record<string,
 
       // Tool calls were produced: close current iteration's LLM span before executing tools
       recordToolCallAnswer(ctx, answer, validToolCalls);
-      const { tripped } = await executeToolCalls(ctx, validToolCalls, breaker);
-      if (tripped) {
+      const run = await executeToolCalls(ctx, validToolCalls, breaker);
+      posted ||= run.posted;
+      if (run.tripped) {
         stop = breakerStop(breaker);
         break;
       }
@@ -1226,6 +1261,9 @@ async function handleSessionPrompt(id?: string | number, params?: Record<string,
           text: `\n\n*(Notice: iteration limit of ${maxIterations.toString()} reached; the turn was stopped.)*`
         }
       });
+    }
+    if (nudged > 0) {
+      turnHandle?.recordReplyNudges(nudged);
     }
     const wrapup = await runWrapup(ctx, stopped, tools, iteration);
     endStoppedTurn(ctx, stopped, wrapup);
