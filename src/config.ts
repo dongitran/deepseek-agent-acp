@@ -284,6 +284,38 @@ export function resolveMaxRetries(env: Env): MaxRetriesResolution {
   return { retries: value, warnings: [] };
 }
 
+export const DEFAULT_REPLY_NUDGES = 1;
+export const MAX_REPLY_NUDGES = 3;
+
+export interface ReplyNudgesResolution {
+  nudges: number;
+  warnings: string[];
+}
+
+/**
+ * ACP_REPLY_NUDGES: how many times a turn that answers a Buzz event (its prompt names an `Event ID:`) and ends with an
+ * answer in its own text, having posted nothing, is asked to post it (src/turn-stop.ts replyNudgeNotice). A client such
+ * as buzz-acp relays no text the agent writes, so that answer reached nobody. 0 turns the nudge off; at most 3, since a
+ * model that still does not post after that will not.
+ */
+export function resolveReplyNudges(env: Env): ReplyNudgesResolution {
+  const raw = (env.ACP_REPLY_NUDGES ?? '').trim();
+  if (raw === '') {
+    return { nudges: DEFAULT_REPLY_NUDGES, warnings: [] };
+  }
+  const value = raw === '0' ? 0 : parsePositiveInt(raw);
+  if (value === null || value > MAX_REPLY_NUDGES) {
+    return {
+      nudges: DEFAULT_REPLY_NUDGES,
+      warnings: [
+        `Ignoring ACP_REPLY_NUDGES="${raw}": expected an integer from 0 to ${MAX_REPLY_NUDGES.toString()}; ` +
+          `using ${DEFAULT_REPLY_NUDGES.toString()}.`
+      ]
+    };
+  }
+  return { nudges: value, warnings: [] };
+}
+
 export const DEFAULT_WRAPUP_ITERATIONS = 2;
 export const MAX_WRAPUP_ITERATIONS = 5;
 

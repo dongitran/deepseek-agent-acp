@@ -253,6 +253,23 @@ export function wrapupNotice(stop: TurnStop): string {
   ].join('\n');
 }
 
+export const REPLY_NUDGE_HEADER = '[deepseek-agent-acp: nothing posted]';
+
+/**
+ * The user message for a turn that answers a Buzz event and ended with an answer in its own text, having posted nothing
+ * (src/index.ts, ACP_REPLY_NUDGES): the client relays no text the agent writes, so that answer reached nobody. It names no
+ * tool, as the wrap-up's notice does not: an agent may answer with a reply tool, with its shell, or out loud in a call.
+ */
+export function replyNudgeNotice(): string {
+  return [
+    REPLY_NUDGE_HEADER,
+    'You ended this turn with your answer in your own text output, which nobody sees: nothing was posted, so the ' +
+      'person who wrote to you has no answer.',
+    'Post that answer now the way you normally answer them (for example with your reply tool, in the thread of the ' +
+      'message in [Context]). Do not start any other work. After posting it, stop.'
+  ].join('\n');
+}
+
 /** The result of a wrap-up call that did not run because it repeats a call that tripped the breaker under `rule`. */
 export function refusedToolError(name: string, rule: BreakerRule = 'repeat'): string {
   const tool = name.slice(0, 64);
