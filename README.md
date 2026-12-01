@@ -4,6 +4,8 @@
 
 **Native Agent Client Protocol (ACP) Adapter for DeepSeek Reasoning and Chat Models**
 
+[![CI](https://img.shields.io/github/actions/workflow/status/dongitran/deepseek-agent-acp/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/dongitran/deepseek-agent-acp/actions/workflows/ci.yml)
+[![npm version](https://img.shields.io/npm/v/deepseek-agent-acp.svg?style=flat-square)](https://www.npmjs.com/package/deepseek-agent-acp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)](https://opensource.org/licenses/MIT)
 [![Node.js Version](https://img.shields.io/badge/node-%3E%3D20.0.0-brightgreen.svg?style=flat-square)](https://nodejs.org)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
@@ -388,7 +390,15 @@ npm test
 
 # Build distribution bundle
 npm run build
+
+# Check what the npm tarball holds (only dist/, README, LICENSE; within a size budget)
+# and that its binary answers an ACP initialize (needs the build above)
+npm run verify:package
 ```
+
+CI runs the same checks, the tests on Node 20, 22, 24 and 26, and the package check; a single `CI gate` job stands for all
+of them, and a merge to `main` publishes a version that is not on npm yet. See [CONTRIBUTING.md](CONTRIBUTING.md) for the
+pull request conventions and [SECURITY.md](SECURITY.md) to report a vulnerability.
 
 ---
 
