@@ -118,6 +118,7 @@ jobs:
         run: npm run verify:package
 
   # One check that stands for all of the above: a branch ruleset requires this name, and publish waits for it.
+  # tests/test_ci_gate.test.mjs fails when a job is left out of `needs` or the gate could pass without them.
   gate:
     name: CI gate
     if: ${{ always() }}
