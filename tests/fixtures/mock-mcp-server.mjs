@@ -71,6 +71,14 @@ function hold(ms, signal) {
 
 const server = new Server({ name: 'mock-meeting-mcp', version: '1.0.0' }, { capabilities: { tools: {} } });
 
+// MOCK_MCP_CLIENT_LOG: the name and version the adapter's MCP client gave in its initialize request.
+server.oninitialized = () => {
+  if (process.env.MOCK_MCP_CLIENT_LOG) {
+    const client = server.getClientVersion();
+    appendFileSync(process.env.MOCK_MCP_CLIENT_LOG, `${client?.name} ${client?.version}\n`);
+  }
+};
+
 server.setRequestHandler(ListToolsRequestSchema, async () => {
   if (process.env.MOCK_MCP_LIST_LOG) {
     appendFileSync(process.env.MOCK_MCP_LIST_LOG, 'tools/list\n');

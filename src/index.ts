@@ -32,6 +32,7 @@ import {
   type StreamStats
 } from './sse-parser.js';
 import { McpClient, type OpenAIFunctionTool } from './mcp-client.js';
+import { PACKAGE_VERSION } from './package-info.js';
 import {
   PRESERVED_DEEPSEEK_CONFIG,
   describeReasoning,
@@ -347,7 +348,7 @@ async function handleRpcMessage(rpc: JSONRPCRequest): Promise<void> {
           protocolVersion: 1,
           agentInfo: {
             name: 'deepseek-agent-acp',
-            version: '1.0.0'
+            version: PACKAGE_VERSION
           },
           capabilities: {
             streaming: true,

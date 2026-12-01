@@ -2,7 +2,8 @@
 /**
  * Checks the package `npm publish` would upload, then proves it runs: the tarball's file list is judged by
  * `findPackProblems`, and the tarball is installed into an empty project whose `deepseek-agent-acp` binary must answer an
- * ACP `initialize`. CI runs it after `npm run build` (job "Verify package"); `npm run verify:package` runs it locally.
+ * ACP `initialize` with its own name and the version it was packed as. CI runs it after `npm run build` (job "Verify
+ * package"); `npm run verify:package` runs it locally.
  */
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -47,8 +48,11 @@ export function findPackProblems(pack, limits = LIMITS) {
   return problems;
 }
 
-/** Installs the tarball into an empty project and asks its binary to initialize; resolves with the problems found. */
-function smokeTest(tarball, projectDir) {
+/**
+ * Installs the tarball into an empty project and asks its binary to initialize, which must name the package and
+ * `version`, read from the installed package.json; resolves with the problems found.
+ */
+function smokeTest(tarball, projectDir, version) {
   fs.writeFileSync(path.join(projectDir, 'package.json'), JSON.stringify({ name: 'verify-package-scratch', private: true }));
   try {
     execFileSync('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', tarball], { cwd: projectDir, stdio: 'inherit' });
@@ -104,7 +108,7 @@ function smokeTest(tarball, projectDir) {
         }
         const { protocolVersion, agentInfo } = message.result ?? {};
         finish(
-          protocolVersion === 1 && agentInfo?.name === 'deepseek-agent-acp'
+          protocolVersion === 1 && agentInfo?.name === 'deepseek-agent-acp' && agentInfo?.version === version
             ? []
             : [`the binary answered initialize with an unexpected result: ${line.slice(0, 300)}`]
         );
@@ -126,7 +130,7 @@ async function main() {
     if (problems.length === 0) {
       const projectDir = path.join(scratch, 'project');
       fs.mkdirSync(projectDir);
-      problems.push(...(await smokeTest(path.join(scratch, pack.filename), projectDir)));
+      problems.push(...(await smokeTest(path.join(scratch, pack.filename), projectDir, pack.version)));
     }
     if (problems.length > 0) {
       for (const problem of problems) {
@@ -136,7 +140,7 @@ async function main() {
       return;
     }
     console.log(
-      `verify-package: ${pack.name}@${pack.version} has ${pack.entryCount} files (${pack.size} bytes packed) and its binary answers initialize`
+      `verify-package: ${pack.name}@${pack.version} has ${pack.entryCount} files (${pack.size} bytes packed) and its binary answers initialize as ${pack.version}`
     );
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });

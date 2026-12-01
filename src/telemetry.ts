@@ -16,9 +16,7 @@ import { NodeTracerProvider, BatchSpanProcessor, type SpanProcessor } from '@ope
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto';
 import { ATTR_SERVICE_NAME } from '@opentelemetry/semantic-conventions';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { PACKAGE_VERSION } from './package-info.js';
 import {
   PAYLOAD_MAX_CHARS,
   PAYLOAD_TRUNCATION_MARKER,
@@ -693,17 +691,6 @@ export function backgroundFlush(
   return inFlightFlush;
 }
 
-export function getPackageVersion(): string {
-  try {
-    const dir = dirname(fileURLToPath(import.meta.url));
-    const pkgPath = join(dir, '../package.json');
-    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: string };
-    return pkg.version ?? '0.2.0';
-  } catch {
-    return '0.2.0';
-  }
-}
-
 // ============================================================================
 // 5. INITIALIZATION & ENGINE IMPLEMENTATION
 // ============================================================================
@@ -773,7 +760,7 @@ export function initTelemetry(options?: TelemetryOptions): TelemetryService | nu
     if (!injectedProcessor) {
       provider.register();
     }
-    const tracer = provider.getTracer('deepseek-agent-acp', getPackageVersion());
+    const tracer = provider.getTracer('deepseek-agent-acp', PACKAGE_VERSION);
     const capturesToolOutput = toolOutputMatcher(settings.toolOutput);
 
     return {
