@@ -71,12 +71,20 @@ export async function waitFor(find, timeoutMs, what = 'the adapter') {
 
 /**
  * Runs `prompts` in order on one session. `reply(res, n, body)` answers the n-th chat-completions request (1-based).
- * `onPrompt(index, { send, stdout })` runs after a prompt is sent and before its response is awaited.
+ * `onPrompt(index, { send, stdout })` runs after a prompt is sent and before its response is awaited. The mock DeepSeek
+ * listens on `host`, an IPv4 address, and DEEPSEEK_BASE_URL points there unless `env` says otherwise.
  * Returns the responses (in prompt order), every stdout message in order and its notifications, the request bodies, the
  * TCP connections they came on, the tools the MCP server ran, stderr, and — with `trace: true` — the spans Phoenix
  * received.
  */
-export async function runAdapter({ env = {}, prompts = ['Join the call'], reply, onPrompt, trace = false }) {
+export async function runAdapter({
+  env = {},
+  prompts = ['Join the call'],
+  reply,
+  onPrompt,
+  trace = false,
+  host = '127.0.0.1'
+}) {
   const requests = [];
   const deepseek = http.createServer((req, res) => {
     let raw = '';
@@ -93,7 +101,7 @@ export async function runAdapter({ env = {}, prompts = ['Join the call'], reply,
   deepseek.on('connection', () => {
     connections++;
   });
-  await new Promise((resolve) => deepseek.listen(0, '127.0.0.1', resolve));
+  await new Promise((resolve) => deepseek.listen(0, host, resolve));
   const phoenix = trace ? await startCollector() : null;
   const callLog = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'deepseek-wrapup-')), 'calls.log');
 
@@ -108,7 +116,7 @@ export async function runAdapter({ env = {}, prompts = ['Join the call'], reply,
     env: {
       ...childEnv,
       DEEPSEEK_API_KEY: API_KEY,
-      DEEPSEEK_BASE_URL: `http://127.0.0.1:${deepseek.address().port}`,
+      DEEPSEEK_BASE_URL: `http://${host}:${deepseek.address().port}`,
       DEEPSEEK_MODEL: 'deepseek-flash',
       DEEPSEEK_THINKING: 'disabled',
       ACP_MCP_COMMAND: MOCK_MCP,

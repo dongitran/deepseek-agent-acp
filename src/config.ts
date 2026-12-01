@@ -5,6 +5,7 @@
  * warnings the caller should log, so the rules are unit-testable without spawning the adapter.
  * Invalid input never throws: it falls back to the documented default and produces a warning that names
  * the offending variable (a silently ignored setting is how a "zero thinking" agent kept thinking).
+ * DEEPSEEK_BASE_URL is the exception: an unusable value has no fallback, and model calls are refused (resolveBaseUrl).
  */
 
 export type Env = Readonly<Record<string, string | undefined>>;
@@ -25,6 +26,53 @@ export const PRESERVED_DEEPSEEK_CONFIG: ReadonlySet<string> = new Set([
   'DEEPSEEK_FALLBACK_MODEL',
   'DEEPSEEK_MAX_RETRIES'
 ]);
+
+// ============================================================================
+// Endpoint
+// ============================================================================
+
+export const DEFAULT_BASE_URL = 'https://api.deepseek.com';
+
+/** Where model calls go, or why every one of them is refused. */
+export type BaseUrlResolution = { baseUrl: string; refusal: null } | { baseUrl: null; refusal: string };
+
+/** This machine: the name localhost, or a loopback address (127.0.0.0/8 or ::1; the URL parser normalizes IPv4 forms). */
+function isLoopbackHost(hostname: string): boolean {
+  return hostname === 'localhost' || hostname === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(hostname);
+}
+
+/**
+ * DEEPSEEK_BASE_URL: where model calls go. Each call carries the API key as a bearer token, so the key goes only over
+ * https, or over plain http to this machine itself (a local mock or proxy), where it never crosses a network. Unset or
+ * blank, DeepSeek's API. Unlike the other settings, an unusable value has no fallback: sending the key to an endpoint
+ * the operator did not choose would leak it as well. Every model call is refused instead, before it connects.
+ */
+export function resolveBaseUrl(env: Env): BaseUrlResolution {
+  const raw = (env.DEEPSEEK_BASE_URL ?? '').trim();
+  if (raw === '') {
+    return { baseUrl: DEFAULT_BASE_URL, refusal: null };
+  }
+  const baseUrl = raw.replace(/\/+$/, '');
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    return { baseUrl: null, refusal: `Refusing DEEPSEEK_BASE_URL: it is not an absolute URL such as ${DEFAULT_BASE_URL}.` };
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    return { baseUrl: null, refusal: `Refusing DEEPSEEK_BASE_URL: it is not an http(s) URL such as ${DEFAULT_BASE_URL}.` };
+  }
+  if (url.protocol === 'http:' && !isLoopbackHost(url.hostname)) {
+    // Scheme and host only: the value may also hold credentials, or a path and query that do not belong in a log.
+    return {
+      baseUrl: null,
+      refusal:
+        `Refusing DEEPSEEK_BASE_URL=${url.protocol}//${url.host}: the API key goes only over https, ` +
+        'or over http to this machine (localhost, 127.0.0.0/8, [::1]).'
+    };
+  }
+  return { baseUrl, refusal: null };
+}
 
 // ============================================================================
 // Thinking / reasoning effort
