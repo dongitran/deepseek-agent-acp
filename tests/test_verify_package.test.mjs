@@ -91,3 +91,14 @@ test('npm test is a glob that reaches every tests/*.test.mjs, never a hand-kept 
   const found = fs.readdirSync(path.join(ROOT, 'tests')).filter((name) => name.endsWith('.test.mjs'));
   assert.ok(found.length >= 16, `only ${found.length} test files found`);
 });
+
+// Several tests race a 300-400 ms deadline against a 50 ms timer in a process they spawn. Run side by side on a 4-vCPU
+// runner they miss it now and then (one Node 26 leg did on 2026-12-01, and 5 of 12 runs of one file did under 3x CPU
+// load), which would block a release at the gate. CI therefore runs the files one at a time.
+test('CI runs the test files one at a time, through the same glob', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.equal(pkg.scripts['test:ci'], 'node --test --test-concurrency=1 tests/*.test.mjs');
+  const workflow = fs.readFileSync(path.join(ROOT, '.github/workflows/ci.yml'), 'utf8');
+  assert.match(workflow, /^\s+run: npm run test:ci$/m, 'the test job must run npm run test:ci');
+  assert.doesNotMatch(workflow, /^\s+run: npm test$/m, 'no CI job may run the files side by side');
+});

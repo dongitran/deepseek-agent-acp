@@ -14,9 +14,14 @@ const SSE_HEADERS = { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-
 const ROLE_ONLY = { choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }] };
 const FALLBACK = { DEEPSEEK_FALLBACK_MODEL: 'deepseek-v4-pro' };
 
-/** DeepSeek holding a request in its queue: HTTP 200, then a `: keep-alive` every 50 ms until the client goes. */
+/**
+ * DeepSeek holding a request in its queue: HTTP 200, a `: keep-alive` at once, then one every 50 ms until the client goes.
+ * The first one goes out with the headers because the tests assert that keep-alives were counted before a 300 ms deadline,
+ * and on a loaded runner this 50 ms timer can fire late enough to miss it.
+ */
 function hold(res) {
   res.writeHead(200, SSE_HEADERS);
+  res.write(': keep-alive\n\n');
   const timer = setInterval(() => res.write(': keep-alive\n\n'), 50);
   res.on('close', () => clearInterval(timer));
 }

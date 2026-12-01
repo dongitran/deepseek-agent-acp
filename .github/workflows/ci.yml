@@ -85,8 +85,10 @@ jobs:
       - name: Build
         run: npm run build
 
+      # One test file at a time: several tests race a 300-400 ms deadline against a timer in a process they spawn, and side by
+      # side on a 4-vCPU runner they occasionally miss it, which would block a release at the gate.
       - name: Run unit tests
-        run: npm test
+        run: npm run test:ci
 
   package:
     name: Verify package
