@@ -52,7 +52,7 @@ export default [
     },
   },
   {
-    files: ['tests/**/*.ts', 'tests/**/*.mjs', '*.js'],
+    files: ['tests/**/*.ts', 'tests/**/*.mjs', 'scripts/**/*.mjs', '*.js'],
     languageOptions: {
       parser: tsParser,
       parserOptions: {
