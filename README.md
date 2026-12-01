@@ -385,11 +385,11 @@ npm run lint
 # Run strict TypeScript typecheck
 npm run typecheck
 
-# Execute unit test suite
-npm test
-
-# Build distribution bundle
+# Build distribution bundle (the tests run against dist/)
 npm run build
+
+# Execute unit test suite (files side by side; npm run test:ci runs them one at a time, as CI does)
+npm test
 
 # Check what the npm tarball holds (only dist/, README, LICENSE; within a size budget)
 # and that its binary answers an ACP initialize (needs the build above)
@@ -397,8 +397,10 @@ npm run verify:package
 ```
 
 CI runs the same checks, the tests on Node 20, 22, 24 and 26, and the package check; a single `CI gate` job stands for all
-of them, and a merge to `main` publishes a version that is not on npm yet. See [CONTRIBUTING.md](CONTRIBUTING.md) for the
-pull request conventions and [SECURITY.md](SECURITY.md) to report a vulnerability.
+of them, and a merge to `main` publishes a version that is not on npm yet. CI and `npm publish` run the test files one at a
+time, after the build: a few tests race a 300-400 ms deadline, which a busy machine can miss with the files side by side.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the pull request conventions and [SECURITY.md](SECURITY.md) to report a
+vulnerability.
 
 ---
 
