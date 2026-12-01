@@ -36,12 +36,11 @@ updates:
       prefix-development: chore(deps-dev)
     # Majors are never grouped: each one is its own pull request, read on its own.
     groups:
-      # The OpenTelemetry packages version together and their experimental ones break on minor bumps.
+      # Only patches of the OpenTelemetry packages are proposed (see the ignore rule below), and as one pull request.
       opentelemetry:
         patterns:
           - '@opentelemetry/*'
         update-types:
-          - minor
           - patch
       dev-tooling:
         dependency-type: development
@@ -52,4 +51,12 @@ updates:
       # The types follow the oldest Node that `engines` allows, not the newest Node.
       - dependency-name: '@types/node'
         update-types:
+          - version-update:semver-major
+      # The OpenTelemetry API (below 1.10 for SDK 2.x), the SDK (2.x) and the experimental exporters (0.2xx) move in
+      # lockstep, so a minor or a major of one of them alone cannot even be installed (npm ERESOLVE: exporter 0.301 needs
+      # core 3.x, which needs API 1.10, which resources 2.x rejects; Dependabot's first pull request hit exactly that). Moving
+      # to SDK 3.x is one migration, done by hand together with the rename of sdk-trace-node to sdk-trace.
+      - dependency-name: '@opentelemetry/*'
+        update-types:
+          - version-update:semver-minor
           - version-update:semver-major
