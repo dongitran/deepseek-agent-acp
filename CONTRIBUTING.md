@@ -32,7 +32,8 @@ as passed, even a required one. `tests/test_ci_gate.test.mjs` fails otherwise.
   (`npm run test:ci`): a few tests race a 300-400 ms deadline, which a busy machine can miss with the files side by side.
   If one of those fails on your machine, rerun with `npm run test:ci` before suspecting your change.
 - Leave the version alone. The maintainer bumps `package.json` in the pull request that is meant to release; a merge to
-  `main` publishes a version that is not on npm yet, and publishes nothing otherwise.
+  `main` publishes a version that is not on npm yet, and publishes nothing otherwise. Nothing else holds the version:
+  `initialize`, the MCP handshake and the trace spans read it from `package.json` at start-up (`src/package-info.ts`).
 - A workflow that uses an action pins it to a full commit SHA with the release in a comment
   (`uses: owner/repo@<40 hex characters> # v1.2.3`); the repository rejects unpinned actions.
 

@@ -9,6 +9,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { resolveToolTimeoutMs } from './config.js';
+import { PACKAGE_VERSION } from './package-info.js';
 
 export interface OpenAIFunctionTool {
   type: 'function';
@@ -175,7 +176,7 @@ export class McpClient {
         this.client = new Client(
           {
             name: 'deepseek-agent-acp-mcp',
-            version: '1.0.0'
+            version: PACKAGE_VERSION
           },
           {
             capabilities: {}
