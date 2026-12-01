@@ -35,6 +35,7 @@ import { McpClient, type OpenAIFunctionTool } from './mcp-client.js';
 import {
   PRESERVED_DEEPSEEK_CONFIG,
   describeReasoning,
+  resolveBaseUrl,
   resolveFallbackModel,
   resolveFirstEventTimeoutMs,
   resolveIterationLimit,
@@ -165,7 +166,7 @@ const telemetryService: TelemetryService | null = initTelemetry({
 });
 
 // Configuration
-const BASE_URL = (process.env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com').replace(/\/+$/, '');
+const ENDPOINT = resolveBaseUrl(process.env);
 const MODEL = process.env.DEEPSEEK_MODEL ?? 'deepseek-chat';
 const TEMPERATURE = parseFloat(process.env.DEEPSEEK_TEMPERATURE ?? '0.0');
 const MCP_COMMAND = process.env.ACP_MCP_COMMAND ?? process.env.BUZZ_ACP_MCP_COMMAND ?? 'buzz-dev-mcp';
@@ -192,6 +193,9 @@ for (const warning of [
   ...TOOL_TIMEOUT.warnings
 ]) {
   console.warn(warning);
+}
+if (ENDPOINT.refusal !== null) {
+  console.error(`${ENDPOINT.refusal} Every model call fails until it is changed.`);
 }
 console.info(
   `[config] model=${MODEL} thinking=${describeReasoning(REASONING.params)} ` +
@@ -631,6 +635,11 @@ async function streamModelAnswer(
   if (!DEEPSEEK_API_KEY) {
     throw new Error('DEEPSEEK_API_KEY is missing or empty. Cannot authenticate with DeepSeek API.');
   }
+  // A plain Error: not retried, and the turn ends with this text, so the person sees why.
+  if (ENDPOINT.refusal !== null) {
+    throw new Error(ENDPOINT.refusal);
+  }
+  const baseUrl = ENDPOINT.baseUrl;
 
   const requestTimeoutMs = REQUEST_TIMEOUT.timeoutMs;
   const connection = new AbortController();
@@ -668,7 +677,7 @@ async function streamModelAnswer(
 
   try {
     const sentAt = Date.now();
-    const response = await fetch(`${BASE_URL}/chat/completions`, {
+    const response = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

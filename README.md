@@ -80,6 +80,8 @@ It bridges headless orchestrators, team chat relays, and multi-agent harnesses w
 3. **In-Memory Secret Sanitization**:
    * API keys are ingested into private memory constants upon initialization and immediately purged from `process.env`.
    * Prevents credential exposure to child processes, inspect commands, or error logs.
+   * Sends the key only over `https://`, or over `http://` to this machine itself; any other `DEEPSEEK_BASE_URL` is
+     refused before a connection is made.
 4. **Transactional State Management & Rollback**:
    * Takes atomic message snapshots before executing each turn.
    * Restores session state seamlessly to the last stable checkpoint upon client cancellation (`session/cancel`) or uncaught runtime exceptions.
@@ -128,7 +130,7 @@ deepseek-agent-acp
 | :--- | :--- | :--- |
 | `DEEPSEEK_API_KEY` | *(Required)* | DeepSeek API key (or `DEEPSEEK_AUTH_TOKEN`). |
 | `DEEPSEEK_MODEL` | `deepseek-chat` | Target model (for example `deepseek-flash`, `deepseek-chat`, `deepseek-reasoner`). |
-| `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | Base endpoint URL for completions API. |
+| `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | Base endpoint URL for completions API. Every call sends the API key to it, so it must be `https://`, or `http://` to this machine (`localhost`, `127.0.0.0/8`, `[::1]`: a local mock or proxy). Since 0.8.0 any other value refuses every model call before it connects: the start-up log and the failed turn say why. |
 | `DEEPSEEK_TEMPERATURE` | `0.0` | Sampling temperature. |
 | `DEEPSEEK_THINKING` | *(unset: API default)* | `enabled` or `disabled`, sent as `thinking.type`. DeepSeek models think by default, so set `disabled` for a zero-thinking agent. |
 | `DEEPSEEK_REASONING_EFFORT` | *(unset: API default)* | `none` (turns thinking off) or `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, sent as `reasoning_effort`. `DEEPSEEK_THINKING=disabled` wins over any level. |
@@ -175,7 +177,8 @@ back and answered `error`. So a model call that fails in a way that may pass is 
 - **What is retried.** HTTP 408, 429 and 5xx (DeepSeek's 500 and 503, a gateway's 502 or 504), a connection lost
   before or during the response, no response within `DEEPSEEK_REQUEST_TIMEOUT_MS`, a stream silent for that long, no
   useful event within `DEEPSEEK_FIRST_EVENT_TIMEOUT_MS`, and a response that ends before any useful event. A 400, 401,
-  402 or 422 is not: the same request would fail the same way.
+  402 or 422 is not: the same request would fail the same way. Neither is a call refused before it is sent: no API key,
+  or a `DEEPSEEK_BASE_URL` the key may not go to.
 - **Only before any text.** A call whose text or reasoning had already been streamed to the client is not sent again,
   so nothing is shown twice. Nothing else of a failed call is ever applied: its tool calls run only after its stream
   has ended, so a retry sends exactly the same messages and repeats no tool call.
