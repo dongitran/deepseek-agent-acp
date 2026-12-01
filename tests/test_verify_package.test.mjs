@@ -2,7 +2,7 @@
  * What `npm publish` may upload and how `npm run verify:package` judges it (scripts/verify-package.mjs): only dist/,
  * README.md, LICENSE and package.json go out, the entry points exist, and the tarball stays small. Also pins the shape of
  * `npm test`: a glob over tests/*.test.mjs, so a new test file can never be left out of CI by forgetting to add it to a
- * hand-kept list.
+ * hand-kept list, and how CI and `npm publish` run it: one file at a time, after the build.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -101,4 +101,11 @@ test('CI runs the test files one at a time, through the same glob', () => {
   const workflow = fs.readFileSync(path.join(ROOT, '.github/workflows/ci.yml'), 'utf8');
   assert.match(workflow, /^\s+run: npm run test:ci$/m, 'the test job must run npm run test:ci');
   assert.doesNotMatch(workflow, /^\s+run: npm test$/m, 'no CI job may run the files side by side');
+});
+
+// `npm publish` runs prepublishOnly, so the publish job runs the suite once more before anything is uploaded: side by
+// side unless told otherwise, and against whatever dist/ holds, since the tests load the build.
+test('npm publish builds first, then runs the test files one at a time', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.equal(pkg.scripts.prepublishOnly, 'npm run typecheck && npm run lint && npm run build && npm run test:ci');
 });

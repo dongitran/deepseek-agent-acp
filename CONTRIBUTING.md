@@ -28,7 +28,9 @@ as passed, even a required one. `tests/test_ci_gate.test.mjs` fails otherwise.
   squash-merged, so the title becomes the commit message.
 - The description follows the template: Why, What, Tests, Compatibility.
 - A change in behaviour comes with a test that fails without it. The tests use Node's built-in runner (`tests/*.test.mjs`);
-  `npm test` picks up every new file by itself.
+  `npm test` picks up every new file by itself and runs the files side by side. CI and `npm publish` run them one at a time
+  (`npm run test:ci`): a few tests race a 300-400 ms deadline, which a busy machine can miss with the files side by side.
+  If one of those fails on your machine, rerun with `npm run test:ci` before suspecting your change.
 - Leave the version alone. The maintainer bumps `package.json` in the pull request that is meant to release; a merge to
   `main` publishes a version that is not on npm yet, and publishes nothing otherwise.
 - A workflow that uses an action pins it to a full commit SHA with the release in a comment
