@@ -4,7 +4,8 @@ Thanks for helping. This is a small package, so the process is short.
 
 ## Set up
 
-Node 20 or newer (`.nvmrc` says 24, what CI uses for lint and packaging).
+Node 22.22.1 or newer to work on the code: the pre-commit hook runs lint-staged 17, which needs it (`.nvmrc` says 24, what CI
+uses for lint and packaging). The package itself runs on Node 20 and newer, and CI tests it there.
 
 ```bash
 npm install          # also installs the Husky git hooks
