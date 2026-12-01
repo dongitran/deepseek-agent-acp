@@ -1,0 +1,55 @@
+# Dependabot version updates. Security updates are separate: they open at once, ignore the cooldown, and need no entry here.
+#
+# Runtime dependencies (`dependencies`) end up in the package that production agents install, and agent-infra also reuses
+# `node_modules/@modelcontextprotocol/sdk` from it. Their pull requests are never merged unread, whatever CI says.
+version: 2
+
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    # A release must be a week old before it is proposed, so a hijacked release has time to be found and pulled.
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: ci(deps)
+    groups:
+      github-actions:
+        patterns:
+          - '*'
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+    commit-message:
+      prefix: chore(deps)
+      prefix-development: chore(deps-dev)
+    # Majors are never grouped: each one is its own pull request, read on its own.
+    groups:
+      # The OpenTelemetry packages version together and their experimental ones break on minor bumps.
+      opentelemetry:
+        patterns:
+          - '@opentelemetry/*'
+        update-types:
+          - minor
+          - patch
+      dev-tooling:
+        dependency-type: development
+        update-types:
+          - minor
+          - patch
+    ignore:
+      # The types follow the oldest Node that `engines` allows, not the newest Node.
+      - dependency-name: '@types/node'
+        update-types:
+          - version-update:semver-major
