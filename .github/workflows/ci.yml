@@ -153,6 +153,10 @@ jobs:
     permissions:
       contents: read # clone the repository
       id-token: write # npm trusted publishing: the OIDC token is exchanged for a publish credential and signs the provenance
+    outputs:
+      # `true` only when this run really published the version; the release job reads these.
+      published: ${{ steps.publish_check.outputs.should_publish }}
+      version: ${{ steps.publish_check.outputs.version }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -179,6 +183,7 @@ jobs:
         run: |
           package_name="$(node -p "require('./package.json').name")"
           package_version="$(node -p "require('./package.json').version")"
+          echo "version=${package_version}" >> "$GITHUB_OUTPUT"
           if npm view "${package_name}@${package_version}" version >/dev/null 2>&1; then
             echo "should_publish=false" >> "$GITHUB_OUTPUT"
             echo "Version ${package_version} is already published. Skipping npm publish."
@@ -189,3 +194,28 @@ jobs:
       - name: Publish
         if: steps.publish_check.outputs.should_publish == 'true'
         run: npm publish --provenance --access public
+
+  # A tag and a GitHub Release for each version this workflow publishes, at the commit it was built from. It runs only after
+  # a real publish, so a no-op run (the version already on npm) creates nothing, and it holds the only write permission.
+  release:
+    name: Tag and release
+    needs: publish
+    if: needs.publish.outputs.published == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # create the tag and the GitHub Release
+    steps:
+      - name: Create the tag and the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.publish.outputs.version }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          tag="v${VERSION}"
+          if gh release view "${tag}" >/dev/null 2>&1; then
+            echo "Release ${tag} already exists."
+          else
+            gh release create "${tag}" --target "${COMMIT}" --title "${tag}" --generate-notes --latest
+          fi
