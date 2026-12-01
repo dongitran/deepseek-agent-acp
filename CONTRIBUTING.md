@@ -17,7 +17,9 @@ npm run verify:package   # the tarball holds only what it should, and its binary
 ```
 
 The pre-commit hook runs lint-staged, typecheck, build and the whole test suite. CI runs the same checks, the tests on Node
-20, 22, 24 and 26, and the package check, then one `CI gate` job stands for all of them.
+20, 22, 24 and 26, and the package check, then one `CI gate` job stands for all of them. The ruleset on `main` requires that
+check by name, so a new CI job goes into the gate's `needs`, and the gate keeps `if: always()`: GitHub reports a skipped job
+as passed, even a required one. `tests/test_ci_gate.test.mjs` fails otherwise.
 
 ## Pull requests
 
