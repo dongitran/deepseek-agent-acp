@@ -2,12 +2,14 @@
  * mcp-client.ts — Stdio Model Context Protocol (MCP) Client for tool execution.
  * Design Invariant: Stdio NDJSON hygiene:
  * Ensures subprocess stderr is piped to process.stderr (never stdout) so ACP NDJSON on stdout is never corrupted.
- * Provides init(), getTools(), callTool(name, args), and close().
+ * Provides init(), getTools(), callTool(name, args), and close(). HttpMcpClient (src/mcp-http.ts) is the same client over
+ * HTTP, for the servers of session/new.
  */
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
+import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import { ErrorCode, McpError, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { resolveToolTimeoutMs } from './config.js';
 import { PACKAGE_VERSION } from './package-info.js';
 
@@ -109,6 +111,18 @@ async function abortedFirst(work: Promise<unknown>, signal?: AbortSignal): Promi
   }
 }
 
+/** An MCP tool as the model's API takes it. */
+export function toFunctionTool(tool: Tool): OpenAIFunctionTool {
+  return {
+    type: 'function',
+    function: {
+      name: tool.name,
+      description: tool.description ?? '',
+      parameters: tool.inputSchema ?? { type: 'object', properties: {} }
+    }
+  };
+}
+
 const REQUEST_TIMEOUT_CODE: number = ErrorCode.RequestTimeout;
 
 /** The SDK's own error for a request that outlived its `timeout` (shared/protocol.js), not a server's error -32001. */
@@ -129,7 +143,7 @@ export class McpClient {
   public mcpCommand: string;
   public args: string[];
   public client: Client | null = null;
-  public transport: StdioClientTransport | null = null;
+  public transport: Transport | null = null;
   public cachedTools: OpenAIFunctionTool[] = [];
   public isConnected = false;
   public readonly toolTimeoutMs: number;
@@ -159,16 +173,17 @@ export class McpClient {
 
     this._initPromise = (async () => {
       try {
-        this.transport = new StdioClientTransport({
+        const transport = new StdioClientTransport({
           command: this.mcpCommand,
           args: this.args,
           env: sanitizeSubprocessEnv(process.env),
           stderr: 'pipe'
         });
+        this.transport = transport;
 
         // Stdio Hygiene: Pipe subprocess stderr to process.stderr (never stdout)
-        if (this.transport.stderr) {
-          this.transport.stderr.on('data', (chunk: Buffer | string) => {
+        if (transport.stderr) {
+          transport.stderr.on('data', (chunk: Buffer | string) => {
             process.stderr.write(chunk);
           });
         }
@@ -221,27 +236,28 @@ export class McpClient {
 
     const request = requestController(signal);
     try {
-      const response = await this.client.listTools(undefined, { signal: request.signal });
-      const tools = response.tools || [];
-      this.cachedTools = tools.map((t) => ({
-        type: 'function' as const,
-        function: {
-          name: t.name,
-          description: t.description ?? '',
-          parameters: (t.inputSchema as Record<string, unknown>) ?? { type: 'object', properties: {} }
-        }
-      }));
+      this.cachedTools = (await this.fetchTools(this.client, request.signal)).map(toFunctionTool);
       return this.cachedTools;
     } catch (err: unknown) {
       if (request.signal.aborted) {
         return this.cachedTools;
       }
-      const msg = err instanceof Error ? err.message : String(err);
-      process.stderr.write(`[deepseek-acp:ERROR] Failed to list MCP tools: ${msg}\n`);
+      process.stderr.write(`[deepseek-acp:ERROR] Failed to list MCP tools: ${this.describeError(err)}\n`);
       return this.cachedTools;
     } finally {
       request.release();
     }
+  }
+
+  /** The tools the connected server lists. */
+  protected async fetchTools(client: Client, signal: AbortSignal): Promise<Tool[]> {
+    const response = await client.listTools(undefined, { signal });
+    return response.tools || [];
+  }
+
+  /** What a failed request is reported as, on stderr and to the model. */
+  protected describeError(err: unknown): string {
+    return err instanceof Error ? err.message : String(err);
   }
 
   async listTools(): Promise<OpenAIFunctionTool[]> {
@@ -314,7 +330,7 @@ export class McpClient {
         );
         return JSON.stringify({ error: `Tool execution timed out after ${timeout}ms` });
       }
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = this.describeError(err);
       process.stderr.write(`[deepseek-acp:ERROR] MCP tool ${name} call failed: ${msg}\n`);
       return JSON.stringify({ error: `Tool execution error: ${msg}` });
     } finally {

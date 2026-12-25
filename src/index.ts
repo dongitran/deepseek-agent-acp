@@ -2,7 +2,7 @@
 /**
  * index.ts — Native Agent Client Protocol (ACP) Adapter for DeepSeek reasoning and chat models.
  * Implements:
- * - Line-delimited JSON-RPC over stdin/stdout (initialize, session/new, session/cancel, session/prompt).
+ * - Line-delimited JSON-RPC over stdin/stdout (initialize, session/new, session/cancel, session/prompt, session/close).
  * - Stdio hygiene (all logging redirected to stderr; stdout strictly reserved for JSON-RPC).
  * - In-memory secret loading and sanitization (strips API key from process.env immediately).
  * - Safe stream parsing and synthetic error injection on token limit truncation (finish_reason === 'length').
@@ -16,7 +16,8 @@
  *   their results.
  * - Dynamic iteration limits and circuit breaker (abort when one tool fails the same way twice in a row, or after 5
  *   tool errors in a row), then a wrap-up in which the model tells the person why the turn stopped (src/turn-stop.ts).
- * - Full Model Context Protocol (MCP) tool execution, each tool call reported as ACP tool_call / tool_call_update.
+ * - Full Model Context Protocol (MCP) tool execution, each tool call reported as ACP tool_call / tool_call_update: the
+ *   stdio server of ACP_MCP_COMMAND, and the HTTP servers a session/new passes (src/mcp-http.ts).
  */
 
 import fs from 'node:fs';
@@ -32,6 +33,7 @@ import {
   type StreamStats
 } from './sse-parser.js';
 import { McpClient, type OpenAIFunctionTool } from './mcp-client.js';
+import { SessionMcpServers, describeFailures, mcpFailureNotice, readMcpServers } from './mcp-http.js';
 import { PACKAGE_VERSION } from './package-info.js';
 import {
   DEFAULT_MODEL,
@@ -42,6 +44,7 @@ import {
   resolveFirstEventTimeoutMs,
   resolveIterationLimit,
   resolveMaxRetries,
+  resolveMcpConnectTimeoutMs,
   resolveReasoningParams,
   resolveReplyNudges,
   resolveRequestTimeoutMs,
@@ -183,6 +186,7 @@ const MAX_RETRIES = resolveMaxRetries(process.env);
 const WRAPUP = resolveWrapupIterations(process.env);
 const REPLY_NUDGES = resolveReplyNudges(process.env);
 const TOOL_TIMEOUT = resolveToolTimeoutMs(process.env);
+const MCP_CONNECT_TIMEOUT = resolveMcpConnectTimeoutMs(process.env);
 for (const warning of [
   ...REASONING.warnings,
   ...ITERATION_LIMIT.warnings,
@@ -192,7 +196,8 @@ for (const warning of [
   ...MAX_RETRIES.warnings,
   ...WRAPUP.warnings,
   ...REPLY_NUDGES.warnings,
-  ...TOOL_TIMEOUT.warnings
+  ...TOOL_TIMEOUT.warnings,
+  ...MCP_CONNECT_TIMEOUT.warnings
 ]) {
   console.warn(warning);
 }
@@ -206,7 +211,8 @@ console.info(
     `first_event_timeout_ms=${FIRST_EVENT_TIMEOUT.timeoutMs.toString()} fallback_model=${FALLBACK.model ?? 'none'} ` +
     `max_retries=${MAX_RETRIES.retries.toString()} ` +
     `wrapup_iterations=${WRAPUP.iterations.toString()} reply_nudges=${REPLY_NUDGES.nudges.toString()} ` +
-    `tool_timeout_ms=${TOOL_TIMEOUT.timeoutMs.toString()}`
+    `tool_timeout_ms=${TOOL_TIMEOUT.timeoutMs.toString()} ` +
+    `mcp_connect_timeout_ms=${MCP_CONNECT_TIMEOUT.timeoutMs.toString()}`
 );
 // The trace settings matter only when spans are exported (an OTLP endpoint is set).
 if (telemetryService) {
@@ -271,10 +277,13 @@ class Session {
   public activeTurnHandle: TurnSpanHandle | null = null;
   /** Steered messages of the running turn that no model call has seen yet (flushSteers). */
   public pendingSteers: ChatMessage[] = [];
+  /** The HTTP MCP servers of its session/new; null when it passed none. */
+  public readonly mcp: SessionMcpServers | null;
 
-  constructor(sessionId: string) {
+  constructor(sessionId: string, mcp: SessionMcpServers | null = null) {
     this.sessionId = sessionId;
-    const sysPrompt = getSystemPrompt(MODEL);
+    this.mcp = mcp;
+    const sysPrompt = getSystemPrompt(MODEL) + mcpFailureNotice(mcp?.failures ?? []);
     this.messages = [{ role: 'system', content: sysPrompt }];
     this.checkpoint = [{ role: 'system', content: sysPrompt }];
   }
@@ -302,6 +311,13 @@ class Session {
 // 5. ACP PROTOCOL ENGINE
 // ============================================================================
 const sessions = new Map<string, Session>();
+let sessionCount = 0;
+
+/** A counter too: session/new calls wait on their MCP servers side by side, and two can come in one millisecond. */
+function nextSessionId(): string {
+  sessionCount++;
+  return `session-${Date.now().toString()}-${sessionCount.toString()}`;
+}
 const mcpClient = new McpClient(MCP_COMMAND, [], { toolTimeoutMs: TOOL_TIMEOUT.timeoutMs });
 /** Which model each attempt goes to (src/model-route.ts): one per process, since every session asks the same model. */
 const router = new ModelRouter(MODEL, FALLBACK.model);
@@ -351,6 +367,11 @@ async function handleRpcMessage(rpc: JSONRPCRequest): Promise<void> {
             name: 'deepseek-agent-acp',
             version: PACKAGE_VERSION
           },
+          // Buzz 1.x runs only an agent with HTTP MCP: its own tools come that way.
+          agentCapabilities: {
+            mcpCapabilities: { http: true },
+            sessionCapabilities: { close: {} }
+          },
           capabilities: {
             streaming: true,
             tools: true,
@@ -366,9 +387,12 @@ async function handleRpcMessage(rpc: JSONRPCRequest): Promise<void> {
       }
 
       case 'session/new': {
-        const sessionId = (params?.sessionId as string) || `session-${Date.now().toString()}`;
-        sessions.set(sessionId, new Session(sessionId));
-        sendResponse(id, { sessionId });
+        await handleSessionNew(id, params);
+        break;
+      }
+
+      case 'session/close': {
+        await handleSessionClose(id, params);
         break;
       }
 
@@ -415,6 +439,79 @@ async function handleRpcMessage(rpc: JSONRPCRequest): Promise<void> {
       });
     }
   }
+}
+
+/**
+ * session/new. The HTTP servers in `mcpServers` are connected before the session is answered, and their tools are offered
+ * next to those of ACP_MCP_COMMAND. Other servers (stdio, SSE) are not connected to. A server that fails is reported
+ * (`_meta.extensionResults`, which Buzz 1.x shows its owner) and the session runs without it; when none of them connects
+ * there is no session.
+ */
+async function handleSessionNew(id?: string | number, params?: Record<string, unknown>): Promise<void> {
+  const sessionId = (params?.sessionId as string) || nextSessionId();
+  const { http, skipped } = readMcpServers(params?.mcpServers);
+  if (skipped.length > 0) {
+    console.info(`[MCP] Not connecting to ${skipped.join(', ')}: session/new takes HTTP servers.`);
+  }
+
+  let mcp: SessionMcpServers | null = null;
+  if (http.length > 0) {
+    mcp = await SessionMcpServers.connect(http, {
+      connectTimeoutMs: MCP_CONNECT_TIMEOUT.timeoutMs,
+      toolTimeoutMs: TOOL_TIMEOUT.timeoutMs
+    });
+    const failed = describeFailures(mcp.failures);
+    if (mcp.size === 0) {
+      console.warn(`[MCP] No session: no MCP server could be connected: ${failed}`);
+      // Not -32000: ACP reads that code as "sign in first".
+      sendResponse(id, null, { code: -32603, message: `Could not connect to any MCP server: ${failed}` });
+      return;
+    }
+    if (failed) {
+      console.warn(`[MCP] Session ${sessionId} runs without these MCP servers: ${failed}`);
+    }
+    console.info(`[MCP] Session ${sessionId}: connected to ${mcp.size.toString()} HTTP MCP server(s).`);
+  }
+
+  // Nothing is awaited between here and the answer: without HTTP servers, session/new answers at once, as it did.
+  const replaced = sessions.get(sessionId)?.mcp;
+  sessions.set(sessionId, new Session(sessionId, mcp));
+  void replaced?.close();
+  const failures = mcp?.failures ?? [];
+  sendResponse(id, {
+    sessionId,
+    ...(failures.length > 0
+      ? {
+          _meta: {
+            extensionResults: failures.map(({ name, reason }) => ({ name, success: false, error: reason }))
+          }
+        }
+      : {})
+  });
+}
+
+/** session/close: the running turn ends as for session/cancel, then the session and its MCP connections are dropped. */
+async function handleSessionClose(id?: string | number, params?: Record<string, unknown>): Promise<void> {
+  const sessionId = params?.sessionId as string | undefined;
+  const session = sessionId ? sessions.get(sessionId) : undefined;
+  if (session) {
+    sessions.delete(session.sessionId);
+    if (session.abortController) {
+      session.rollback();
+    }
+    await session.mcp?.close();
+  }
+  sendResponse(id, {});
+}
+
+/** The tools of one turn: those of ACP_MCP_COMMAND, then those of the session's HTTP servers. */
+async function turnTools(session: Session, signal: AbortSignal): Promise<OpenAIFunctionTool[]> {
+  const tools = await mcpClient.getTools(signal);
+  if (!session.mcp) {
+    return tools;
+  }
+  const taken = tools.map((tool) => tool.function.name);
+  return [...tools, ...(await session.mcp.getTools(taken, signal))];
 }
 
 /**
@@ -950,7 +1047,8 @@ async function executeToolCalls(
     console.info(`Executing tool via MCP: ${tc.function.name} args: ${argsPreview}`);
     sendToolCallStarted(sessionId, tc.id, tc.function.name);
     turnHandle?.startToolSpan(tc.id, tc.function.name, parsedArgs);
-    const toolResult = await mcpClient.callTool(tc.function.name, parsedArgs, ctx.signal);
+    const server = session.mcp?.has(tc.function.name) ? session.mcp : mcpClient;
+    const toolResult = await server.callTool(tc.function.name, parsedArgs, ctx.signal);
     console.info(`Tool ${tc.function.name} output: ${toolResult.slice(0, 150).replace(/\n/g, ' ')}`);
     executed++;
 
@@ -1121,7 +1219,7 @@ function endStoppedTurn(ctx: TurnContext, stop: TurnStop, wrapup: { iterations: 
  * Handle ACP session/prompt execution with multi-turn tool loops.
  */
 async function handleSessionPrompt(id?: string | number, params?: Record<string, unknown>): Promise<void> {
-  const sessionId = (params?.sessionId as string) || `session-${Date.now().toString()}`;
+  const sessionId = (params?.sessionId as string) || nextSessionId();
   const promptText = extractPromptText(params);
 
   let session = sessions.get(sessionId);
@@ -1170,7 +1268,7 @@ async function handleSessionPrompt(id?: string | number, params?: Record<string,
 
   try {
     // The tool list comes first and may wait on a slow or reconnecting server: a cancel cuts that wait short too.
-    const tools = await mcpClient.getTools(ctx.signal);
+    const tools = await turnTools(session, ctx.signal);
     // Circuit breaker: 2 identical tool errors in a row, counted across the turn's iterations.
     const breaker = new ToolErrorBreaker();
 
@@ -1395,9 +1493,9 @@ rl.on('line', (line: string) => {
   try {
     const rpc = JSON.parse(trimmed) as JSONRPCRequest;
     void handleRpcMessage(rpc);
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.error(`Invalid JSON-RPC frame: ${msg}`);
+  } catch {
+    // Not the parser's message: it quotes the line, and a session/new line carries MCP server credentials.
+    console.error(`Invalid JSON-RPC frame: a line of ${trimmed.length.toString()} characters is not valid JSON.`);
   }
 });
 
@@ -1408,7 +1506,7 @@ const shutdown = async (signal?: string): Promise<void> => {
     console.info('Stdin closed. Shutting down adapter...');
   }
   try {
-    await mcpClient.close();
+    await Promise.all([mcpClient.close(), ...[...sessions.values()].map((session) => session.mcp?.close())]);
   } catch (err: unknown) {
     console.error('Error during MCP client close:', err);
   }

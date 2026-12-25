@@ -53,7 +53,7 @@ export function toolCalls(calls, finishReason = 'tool_calls') {
 }
 
 /** Host variables that could change what is traced or which tools exist; each run sets its own. */
-const HOST_SETTINGS = /^(OTEL_|PHOENIX_|ACP_|BUZZ_|DEEPSEEK_|MOCK_MCP_|MCP_TOOL_TIMEOUT_MS$)/;
+const HOST_SETTINGS = /^(OTEL_|PHOENIX_|ACP_|BUZZ_|DEEPSEEK_|MOCK_MCP_|MCP_(TOOL|CONNECT)_TIMEOUT_MS$)/;
 
 export async function waitFor(find, timeoutMs, what = 'the adapter') {
   const started = Date.now();
@@ -70,18 +70,22 @@ export async function waitFor(find, timeoutMs, what = 'the adapter') {
 }
 
 /**
- * Runs `prompts` in order on one session. `reply(res, n, body)` answers the n-th chat-completions request (1-based).
- * `onPrompt(index, { send, stdout })` runs after a prompt is sent and before its response is awaited. The mock DeepSeek
+ * Runs `prompts` in order on one session. With `mcpServers`, the session is opened first as Buzz opens one (initialize,
+ * then session/new), and a failed session/new runs no prompt. `reply(res, n, body)` answers the n-th chat-completions
+ * request (1-based). `onPrompt(index, client)` runs after a prompt is sent and before its response is awaited, and
+ * `after(client)` once every prompt is answered; `client` is { send, sendLine, stdout, sessionId }. The mock DeepSeek
  * listens on `host`, an IPv4 address, and DEEPSEEK_BASE_URL points there unless `env` says otherwise.
  * Returns the responses (in prompt order), every stdout message in order and its notifications, the request bodies, the
- * TCP connections they came on, the tools the MCP server ran, stderr, and — with `trace: true` — the spans Phoenix
- * received.
+ * TCP connections they came on, the tools the MCP server ran, stdout, stderr, the initialize and session/new responses,
+ * and — with `trace: true` — the spans Phoenix received.
  */
 export async function runAdapter({
   env = {},
   prompts = ['Join the call'],
+  mcpServers,
   reply,
   onPrompt,
+  after,
   trace = false,
   host = '127.0.0.1'
 }) {
@@ -134,35 +138,57 @@ export async function runAdapter({
     stderr += chunk;
   });
   const closed = new Promise((resolve) => child.on('close', resolve));
-  const send = (message) => child.stdin.write(`${JSON.stringify(message)}\n`);
+  const sendLine = (line) => child.stdin.write(`${line}\n`);
+  const send = (message) => sendLine(JSON.stringify(message));
   const messages = () =>
     stdout
       .split('\n')
       .filter(Boolean)
       .map((line) => JSON.parse(line));
 
+  const answerTo = (id, what) => waitFor(() => messages().find((message) => message.id === id), 15000, what);
   try {
+    let initialize;
+    let session;
+    let sessionId = SESSION_ID;
+    if (mcpServers) {
+      send({
+        jsonrpc: '2.0',
+        id: 'init',
+        method: 'initialize',
+        params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'buzz' } }
+      });
+      initialize = await answerTo('init', 'initialize');
+      send({ jsonrpc: '2.0', id: 'new', method: 'session/new', params: { cwd: process.cwd(), mcpServers } });
+      session = await answerTo('new', 'session/new');
+      sessionId = session.result?.sessionId;
+    }
+    const client = { send, sendLine, stdout: () => stdout, sessionId };
     const responses = [];
-    for (const [index, prompt] of prompts.entries()) {
+    for (const [index, prompt] of sessionId ? prompts.entries() : []) {
       const id = index + 1;
-      send({ jsonrpc: '2.0', id, method: 'session/prompt', params: { sessionId: SESSION_ID, prompt } });
+      send({ jsonrpc: '2.0', id, method: 'session/prompt', params: { sessionId, prompt } });
       if (onPrompt) {
-        await onPrompt(index, { send, stdout: () => stdout });
+        await onPrompt(index, client);
       }
-      responses.push(
-        await waitFor(() => messages().find((message) => message.id === id), 15000, `the response to prompt ${id}`)
-      );
+      responses.push(await answerTo(id, `the response to prompt ${id}`));
+    }
+    if (after) {
+      await after(client);
     }
     child.stdin.end();
     await closed;
     const calls = fs.existsSync(callLog) ? fs.readFileSync(callLog, 'utf8').split('\n').filter(Boolean) : [];
     return {
+      initialize,
+      session,
       responses,
       messages: messages(),
       notifications: messages().filter((message) => message.method),
       requests,
       connections,
       calls,
+      stdout,
       stderr,
       spans: phoenix ? phoenix.spans : []
     };
