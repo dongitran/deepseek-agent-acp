@@ -262,7 +262,7 @@ test('a turn the model finishes stays OK, with no wrap-up attribute anywhere', a
 const toolCallUpdates = (run) =>
   run.messages
     .map((message, at) => ({ at, message }))
-    .filter(({ message }) => message.method === 'session/update' && message.params?.update)
+    .filter(({ message }) => message.method === 'session/update' && message.params?.update?.sessionUpdate.startsWith('tool_call'))
     .map(({ at, message }) => ({ at, sessionId: message.params.sessionId, ...message.params.update }));
 
 test('each tool call is reported as an ACP tool_call, then a tool_call_update', async () => {

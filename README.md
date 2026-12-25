@@ -71,8 +71,9 @@ It bridges headless orchestrators, team chat relays, and multi-agent harnesses w
 ## ✨ Key Features
 
 1. **Native 3-Phase SSE Streaming Parser**:
-   * **Phase 1 (`thought`)**: Real-time streaming of `reasoning_content` (DeepSeek-R1 Chain-of-Thought tokens).
-   * **Phase 2 (`text`)**: Response content tokens emitted as `session/update` notifications.
+   * **Phase 1 (`thought`)**: Real-time streaming of `reasoning_content` (DeepSeek-R1 Chain-of-Thought tokens) as
+     `agent_thought_chunk` updates.
+   * **Phase 2 (`text`)**: Response content tokens emitted as `agent_message_chunk` updates.
    * **Phase 3 (`tool_calls`)**: Incremental assembly of tool names and JSON argument chunks.
 2. **Absolute Stdio Hygiene**:
    * All logging, diagnostics, and subprocess outputs are strictly routed to `process.stderr`.
@@ -381,7 +382,7 @@ only where everyone who can open the Phoenix project may read those conversation
 * **`session/new`**: Initializes a fresh session instance with an isolated message history and system prompt, and
   connects to the [HTTP MCP servers](#http-mcp-servers) it passes.
 * **`session/close`**: Cancels the session's running turn, drops the session and closes its HTTP MCP connections.
-* **`session/prompt`**: Executes an autonomous multi-turn prompt, streaming reasoning and text deltas.
+* **`session/prompt`**: Executes an autonomous multi-turn prompt, streaming reasoning and text chunks.
 * **`session/cancel`** (a notification): Aborts the running model request and tool call, stops the answer's remaining tool calls, restores state to the last checkpoint, and answers the pending `session/prompt` with `stopReason: "cancelled"`.
 * **`_session/steering`**: A message for the running turn (buzz-acp's `turn_handling: steer`), answered `injected`. It
   goes into the history right before the turn's next model call, after the results of the tool calls in progress: the
@@ -392,10 +393,13 @@ only where everyone who can open the Phoenix project may read those conversation
   prompt of its own.
 
 ### Notifications
-* **`session/update`**: Emits real-time stream deltas (`type: "thought"` for reasoning, `type: "text"` for content).
-* **`session/update`** (ACP `update.sessionUpdate`): `tool_call` when a tool call starts (`title` = the tool's name,
-  `kind` `other`, `status` `in_progress`), then `tool_call_update` when it ends (`completed` or `failed`). No arguments
-  or outputs are sent. A client sees each step, and buzz-acp restarts its idle clock on it.
+* **`session/update`** (ACP `update.sessionUpdate`):
+  * `agent_thought_chunk` for reasoning and `agent_message_chunk` for text, as they stream, `content` a text block. The
+    chunks of one model answer share a `messageId`. A notice of the adapter's own (an answer cut at the token limit, a turn stopped or failed) is an
+    `agent_message_chunk` with a `messageId` of its own.
+  * `tool_call` when a tool call starts (`title` = the tool's name, `kind` `other`, `status` `in_progress`), then
+    `tool_call_update` when it ends (`completed` or `failed`). No arguments or outputs are sent. A client sees each step,
+    and buzz-acp restarts its idle clock on it.
 * **`session/turnComplete`**: Signals the clean completion of a prompt turn.
 
 ---
