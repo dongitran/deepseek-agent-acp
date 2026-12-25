@@ -460,6 +460,12 @@ export class SessionMcpServers {
     return this.routes.has(name);
   }
 
+  /** The server and the server's own tool that `name` of the last getTools() stands for. */
+  route(name: string): { server: string; tool: string } | undefined {
+    const route = this.routes.get(name);
+    return route && { server: route.client.server.name, tool: route.tool };
+  }
+
   callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
     const route = this.routes.get(name);
     if (!route) {

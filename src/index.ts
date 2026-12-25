@@ -36,6 +36,7 @@ import {
 import { McpClient, type OpenAIFunctionTool } from './mcp-client.js';
 import { SessionMcpServers, describeFailures, mcpFailureNotice, readMcpServers } from './mcp-http.js';
 import { PACKAGE_VERSION } from './package-info.js';
+import { awaitsBuzzReply, postsBuzzMessage } from './buzz-app.js';
 import {
   DEFAULT_MODEL,
   PRESERVED_DEEPSEEK_CONFIG,
@@ -78,6 +79,7 @@ import {
   describeBreakerRule,
   describeTurnStop,
   isRepeatOfFailedCall,
+  mentionNudgeNotice,
   refusedToolError,
   replyNudgeNotice,
   stopMessageOf,
@@ -313,6 +315,8 @@ class Session {
 // ============================================================================
 const sessions = new Map<string, Session>();
 let sessionCount = 0;
+/** The protocolVersion the client asked for in initialize: it decides how a failed turn is answered. */
+let clientProtocolVersion: unknown;
 
 /** A counter too: session/new calls wait on their MCP servers side by side, and two can come in one millisecond. */
 function nextSessionId(): string {
@@ -383,6 +387,7 @@ async function handleRpcMessage(rpc: JSONRPCRequest): Promise<void> {
   try {
     switch (method) {
       case 'initialize': {
+        clientProtocolVersion = params?.protocolVersion;
         sendResponse(id, {
           protocolVersion: 1,
           agentInfo: {
@@ -1051,6 +1056,8 @@ async function executeToolCalls(
     const toolResult = await server.callTool(tc.function.name, parsedArgs, ctx.signal);
     console.info(`Tool ${tc.function.name} output: ${toolResult.slice(0, 150).replace(/\n/g, ' ')}`);
     executed++;
+    // What the call did in Buzz 1.x, whose tools come over HTTP MCP: its post names no `event_id`.
+    const route = session.mcp?.route(tc.function.name);
 
     session.messages.push({
       role: 'tool',
@@ -1072,7 +1079,7 @@ async function executeToolCalls(
 
     turnHandle?.endToolSpan(tc.id, toolResult, Boolean(errorString), tc.function.name);
     sendToolCallFinished(sessionId, tc.id, Boolean(errorString));
-    if (!errorString && extractPostedEventId(toolResult)) {
+    if (!errorString && (extractPostedEventId(toolResult) || postsBuzzMessage(route))) {
       posted = true;
     }
 
@@ -1216,6 +1223,25 @@ function endStoppedTurn(ctx: TurnContext, stop: TurnStop, wrapup: { iterations: 
 }
 
 /**
+ * The message that asks a turn to post an answer it only wrote, and how many times it may be sent; null when nothing is
+ * to be asked, since the client shows the text or nobody waits for it. Buzz 1.x is known by the tools it gives the
+ * session, a turn of buzz-acp by the event id in its prompt.
+ */
+function replyNudge(
+  prompt: string,
+  eventId: string | undefined,
+  mcp: SessionMcpServers | null,
+  tools: OpenAIFunctionTool[]
+): { content: string; times: number } | null {
+  if (tools.some((tool) => postsBuzzMessage(mcp?.route(tool.function.name)))) {
+    // Buzz 1.x wants a reply only when the message asks something or the turn has something to tell, so this is said
+    // once: what the model writes after it is its decision.
+    return awaitsBuzzReply(prompt) ? { content: mentionNudgeNotice(), times: Math.min(REPLY_NUDGES.nudges, 1) } : null;
+  }
+  return eventId ? { content: replyNudgeNotice(), times: REPLY_NUDGES.nudges } : null;
+}
+
+/**
  * Handle ACP session/prompt execution with multi-turn tool loops.
  */
 async function handleSessionPrompt(id?: string | number, params?: Record<string, unknown>): Promise<void> {
@@ -1259,16 +1285,16 @@ async function handleSessionPrompt(id?: string | number, params?: Record<string,
   let iteration = 0;
   // Set when the breaker stops the loop; a loop that ends otherwise has used every iteration.
   let stop: TurnStop | null = null;
-  // A turn that answers a Buzz event reaches the person only through a post (a tool whose output holds the posted event
-  // id): a client such as buzz-acp relays no text the agent writes. `posted` says one of its tool calls posted, `nudged`
-  // how many times it was asked to post an answer it only wrote (ACP_REPLY_NUDGES).
-  const answersBuzzEvent = Boolean(nostrMeta.eventId);
+  // A turn that answers somebody in Buzz reaches them only through a post: neither buzz-acp nor Buzz 1.x relays the text
+  // the agent writes. `posted` says one of its tool calls posted, `nudged` how many times it was asked to post an answer
+  // it only wrote (ACP_REPLY_NUDGES).
   let posted = false;
   let nudged = 0;
 
   try {
     // The tool list comes first and may wait on a slow or reconnecting server: a cancel cuts that wait short too.
     const tools = await turnTools(session, ctx.signal);
+    const nudge = replyNudge(promptText, nostrMeta.eventId, session.mcp, tools);
     // Circuit breaker: 2 identical tool errors in a row, counted across the turn's iterations.
     const breaker = new ToolErrorBreaker();
 
@@ -1307,13 +1333,13 @@ async function handleSessionPrompt(id?: string | number, params?: Record<string,
         const content = answer.accumulator.content || '';
         // An answer the model only wrote reached nobody: ask it to post that answer while the turn has a call left. An
         // empty answer is silence, which the model may choose, and a turn that posted has been heard.
-        if (answersBuzzEvent && !posted && content.trim() !== '' && nudged < REPLY_NUDGES.nudges && iteration < maxIterations) {
+        if (nudge && !posted && content.trim() !== '' && nudged < nudge.times && iteration < maxIterations) {
           nudged++;
           console.warn(
             `[REPLY NUDGE] Session ${sessionId}: the turn ended without posting anything; asking the model to post ` +
-              `(${nudged.toString()}/${REPLY_NUDGES.nudges.toString()}).`
+              `(${nudged.toString()}/${nudge.times.toString()}).`
           );
-          session.messages.push({ role: 'user', content: replyNudgeNotice() });
+          session.messages.push({ role: 'user', content: nudge.content });
           continue;
         }
         if (nudged > 0) {
@@ -1406,17 +1432,24 @@ async function handleSessionPrompt(id?: string | number, params?: Record<string,
       `⚠️ **DeepSeek Agent Notice:** Encountered an error during processing: ${msg}. Conversation state has been restored to last stable checkpoint.`
     );
 
-    // Known deviation, left as is: `error` is not an ACP stop reason. buzz-acp treats it as a protocol error and
-    // answers by respawning this process and re-queueing the prompt with backoff, which is the retry that transient
-    // API failures (HTTP 429/5xx, timeouts) currently get. Moving to a JSON-RPC error needs that retry decided first.
-    sendResponse(id, {
-      sessionId,
-      message: {
-        role: 'assistant',
-        content: `Error: ${msg}`
-      },
-      stopReason: 'error'
-    });
+    if (clientProtocolVersion === 1) {
+      // ACP answers a failed turn with a JSON-RPC error, and only on one does Buzz 1.x say in the thread that the turn
+      // failed. Not -32000: ACP reads that code as "sign in first".
+      sendResponse(id, null, { code: -32603, message: msg });
+    } else {
+      // Known deviation, left as is: `error` is not an ACP stop reason. buzz-acp (it asks for protocolVersion 2) treats
+      // it as a protocol error and answers by respawning this process and re-queueing the prompt with backoff, which is
+      // the retry that transient API failures (HTTP 429/5xx, timeouts) currently get. Moving it to a JSON-RPC error
+      // needs that retry decided first.
+      sendResponse(id, {
+        sessionId,
+        message: {
+          role: 'assistant',
+          content: `Error: ${msg}`
+        },
+        stopReason: 'error'
+      });
+    }
     sendNotification('session/turnComplete', { sessionId });
   } finally {
     session.abortController = null;
