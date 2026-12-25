@@ -312,6 +312,17 @@ export function resolveToolTimeoutMs(env: Env): TimeoutResolution {
   return resolveTimeoutMs(env, 'MCP_TOOL_TIMEOUT_MS', DEFAULT_TOOL_TIMEOUT_MS);
 }
 
+/** Buzz 1.x gives session/new 60 s (block/buzz-app, acp/process.ts), so a server that hangs must be given up on first. */
+export const DEFAULT_MCP_CONNECT_TIMEOUT_MS = 30_000;
+
+/**
+ * MCP_CONNECT_TIMEOUT_MS: how long an HTTP server of session/new may take to connect and list its tools, and how long
+ * each later tool list may take (ms). The servers of one session connect side by side (src/mcp-http.ts).
+ */
+export function resolveMcpConnectTimeoutMs(env: Env): TimeoutResolution {
+  return resolveTimeoutMs(env, 'MCP_CONNECT_TIMEOUT_MS', DEFAULT_MCP_CONNECT_TIMEOUT_MS);
+}
+
 export const DEFAULT_MAX_RETRIES = 2;
 export const MAX_MAX_RETRIES = 5;
 

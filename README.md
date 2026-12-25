@@ -42,27 +42,27 @@ It bridges headless orchestrators, team chat relays, and multi-agent harnesses w
 │                                  deepseek-agent-acp                                    │
 │  ┌──────────────────────────────────────────────────────────────────────────────────┐  │
 │  │ 1. ACP Protocol Router (`src/index.ts`)                                          │  │
-│  │    • JSON-RPC: initialize, session/new, session/prompt, session/cancel           │  │
+│  │    • JSON-RPC: initialize, session/new, session/prompt, session/cancel, close    │  │
 │  │    • Stdio Hygiene: Stderr redirection; stdout reserved 100% for JSON-RPC        │  │
 │  │    • In-Memory Secret Sanitization: Strips API keys from process.env on boot     │  │
 │  │    • Transactional State Manager: Instant rollback on error or cancel            │  │
 │  │    • Circuit Breaker: Auto-aborts on recurring repetitive tool failures          │  │
 │  └───────────────────┬──────────────────────────────────────────────┬───────────────┘  │
 │                      │                                              │                  │
-│                      ▼ (SSE Stream)                                 ▼ (JSON-RPC stdio) │
+│                      ▼ (SSE Stream)                                 ▼ (JSON-RPC)       │
 │  ┌────────────────────────────────────────┐   ┌─────────────────────────────────────┐  │
-│  │ 2. SSE Parser (`src/sse-parser.ts`)    │   │ 3. MCP Client (`src/mcp-client.ts`) │  │
+│  │ 2. SSE Parser (`src/sse-parser.ts`)    │   │ 3. MCP (`mcp-client`, `mcp-http`)   │  │
 │  │    • 3-phase streaming parser          │   │    • Dynamic tool discovery         │  │
 │  │    • Phase 1: reasoning_content (CoT)  │   │    • OpenAI Schema translation      │  │
 │  │    • Phase 2: response content delta   │   │    • Subprocess env sanitization    │  │
 │  │    • Phase 3: tool_calls chunk assembly│   │    • Execution timeout safeguards   │  │
 │  └───────────────────┬────────────────────┘   └─────────────────────┬───────────────┘  │
 └──────────────────────┼──────────────────────────────────────────────┼──────────────────┘
-                       │ HTTPS POST /chat/completions                 │ stdio JSON-RPC
+                       │ HTTPS POST /chat/completions                 │ stdio or HTTP
                        ▼                                              ▼
 ┌───────────────────────────────────────────┐   ┌────────────────────────────────────────┐
-│            DEEPSEEK REST API              │   │            MCP TOOL SERVER             │
-│        (https://api.deepseek.com)         │   │       (e.g., buzz-dev-mcp, etc.)       │
+│            DEEPSEEK REST API              │   │            MCP TOOL SERVERS            │
+│        (https://api.deepseek.com)         │   │      (buzz-dev-mcp, Buzz 1.x, …)       │
 └───────────────────────────────────────────┘   └────────────────────────────────────────┘
 ```
 
@@ -101,6 +101,8 @@ It bridges headless orchestrators, team chat relays, and multi-agent harnesses w
    * Discovers tools dynamically from connected MCP servers and translates them to OpenAI function schemas.
    * Automatically sanitizes child process environments while preserving required authorization tokens and signing keys.
    * Reports every tool call to the client as ACP `tool_call` / `tool_call_update` updates.
+   * Connects to the HTTP MCP servers a client passes in `session/new`, such as Buzz 1.x's own tools
+     ([HTTP MCP servers](#http-mcp-servers)).
 
 ---
 
@@ -143,6 +145,7 @@ deepseek-agent-acp
 | `ACP_MAX_ITERATIONS` | `15` (`25` for coder/builder) | Maximum model calls in one `session/prompt` turn, a positive integer (`BUZZ_MAX_ITERATIONS` is the fallback); a turn it stops still gets the wrap-up's `ACP_WRAPUP_ITERATIONS` calls. Every tool call costs one iteration, so an agent that stays in one turn for minutes (a meeting call that loops on `meeting_wait`) must raise it. |
 | `ACP_WRAPUP_ITERATIONS` | `2` | Model calls a turn still gets after the circuit breaker or the iteration limit stopped it, so the model can tell the person why: an integer from 0 to 5, `0` turns the wrap-up off. See [When the adapter stops a turn](#when-the-adapter-stops-a-turn). |
 | `ACP_REPLY_NUDGES` | `1` | How many times a turn that answers a Buzz event and ends with an answer in its own text, having posted nothing, is asked to post it: an integer from 0 to 3, `0` turns it off. See [When a turn ends without posting](#when-a-turn-ends-without-posting). |
+| `MCP_CONNECT_TIMEOUT_MS` | `30000` | How long an HTTP MCP server of `session/new` may take to connect and list its tools, and each later tool list (ms), a positive integer up to 2147483647. The servers of a session connect side by side. Buzz 1.x gives `session/new` 60 s. See [HTTP MCP servers](#http-mcp-servers). |
 | `MCP_TOOL_TIMEOUT_MS` | `60000` | How long one MCP tool call may run (ms), a positive integer up to 2147483647. It is the MCP request's own timeout: at that bound the call ends with the error `Tool execution timed out after <ms>ms` and the server is told to stop it (`notifications/cancelled`). Up to 0.5.1 the SDK's default of 60 s cut every longer value to 60 s. |
 | `OTEL_*`, `PHOENIX_*` | *(unset: no tracing)* | Tracing to Arize Phoenix and what it records: see [Tracing](#-tracing-opentelemetry--arize-phoenix). |
 
@@ -151,11 +154,29 @@ that reject unknown fields keep working. Invalid values are ignored with a warni
 settings are logged once at start-up:
 
 ```text
-[config] model=deepseek-flash thinking=disabled max_iterations=10000 (ACP_MAX_ITERATIONS) request_timeout_ms=90000 first_event_timeout_ms=15000 fallback_model=deepseek-v4-pro max_retries=2 wrapup_iterations=2 tool_timeout_ms=180000
+[config] model=deepseek-flash thinking=disabled max_iterations=10000 (ACP_MAX_ITERATIONS) request_timeout_ms=90000 first_event_timeout_ms=15000 fallback_model=deepseek-v4-pro max_retries=2 wrapup_iterations=2 reply_nudges=1 tool_timeout_ms=180000 mcp_connect_timeout_ms=30000
 ```
 
 Every `DEEPSEEK_*` variable that is not a setting listed above is treated as a secret and removed from the process
 environment at start-up (see In-Memory Secret Sanitization).
+
+### HTTP MCP servers
+
+A client can pass MCP servers of type `http` in `session/new` (`mcpServers`, each with a `name`, a `url` and `headers`);
+Buzz 1.x gives an agent its own tools that way, and runs only an agent whose `initialize` says it takes them
+(`agentCapabilities.mcpCapabilities.http`).
+
+- Each session connects to its servers, side by side, before `session/new` is answered. Their tools are offered next to
+  those of `ACP_MCP_COMMAND`, each as `<server>__<tool>` (Buzz's `send` is `buzz__send`).
+- A server that cannot be connected within `MCP_CONNECT_TIMEOUT_MS` is reported to the client (`_meta.extensionResults`)
+  and to the model, and the session runs without it. When none of them connects, `session/new` answers an error
+  (`-32603`) that names each one and why (`connection refused`, `HTTP 401`, `timed out`, …).
+- URLs and headers are never logged or traced. Header values of 8 characters or more and secrets in a URL are also
+  replaced by `[redacted]` in whatever a server sends back (tool descriptions, results, errors).
+- The adapter sends `initialize` once per server and session, never again: Buzz 1.x's server stops when it gets a second
+  one. So a server that restarts in the middle of a session fails its calls until a new session.
+- `session/close` ends a running turn as `cancelled`, tells the server to stop its call, and ends the connections.
+- Servers of other types (stdio, SSE) in `mcpServers` are not connected to: the stdio server stays `ACP_MCP_COMMAND`.
 
 ### Stop reasons
 
@@ -165,7 +186,7 @@ environment at start-up (see In-Memory Secret Sanitization).
 | :--- | :--- |
 | `end_turn` | The model finished, or the circuit breaker stopped a loop of failing tool calls: the notice is streamed as text, and the [wrap-up](#when-the-adapter-stops-a-turn) runs first. |
 | `max_turn_requests` | The turn used all `ACP_MAX_ITERATIONS` model calls: a notice is streamed, the [wrap-up](#when-the-adapter-stops-a-turn) runs first, and the client may rotate the session. |
-| `cancelled` | The client sent `session/cancel`. The model request, the tool list and the tool call in progress are cut short at once (the MCP server is told with `notifications/cancelled`; a server that ignores it may still finish that call), the answer's remaining tool calls never run, a steer that arrives after the cancel is answered `promptRequired`, and the turn is rolled back. ACP requires this stop reason; buzz-acp waits only 5 s for it, so the answer comes at once, not when a tool would end. |
+| `cancelled` | The client sent `session/cancel` or `session/close`. The model request, the tool list and the tool call in progress are cut short at once (the MCP server is told with `notifications/cancelled`; a server that ignores it may still finish that call), the answer's remaining tool calls never run, a steer that arrives after the cancel is answered `promptRequired`, and the turn is rolled back. ACP requires this stop reason; buzz-acp waits only 5 s for it, so the answer comes at once, not when a tool would end. |
 | `error` | A model call failed for good (see [When a model call fails](#when-a-model-call-fails)) and the session was rolled back. Not an ACP value: buzz-acp answers it by respawning the adapter and re-queueing the prompt. |
 
 ### When a model call fails
@@ -351,8 +372,11 @@ only where everyone who can open the Phoenix project may read those conversation
 ## 🛠 Supported ACP Methods
 
 ### Requests
-* **`initialize`**: Exchanges protocol version (`1`), agent metadata, and capabilities (`streaming`, `tools`, `sessionCancellation`).
-* **`session/new`**: Initializes a fresh session instance with an isolated message history and system prompt.
+* **`initialize`**: Exchanges protocol version (`1`), agent metadata, `agentCapabilities` (HTTP MCP servers,
+  `session/close`) and `capabilities` (`streaming`, `tools`, `sessionCancellation`).
+* **`session/new`**: Initializes a fresh session instance with an isolated message history and system prompt, and
+  connects to the [HTTP MCP servers](#http-mcp-servers) it passes.
+* **`session/close`**: Cancels the session's running turn, drops the session and closes its HTTP MCP connections.
 * **`session/prompt`**: Executes an autonomous multi-turn prompt, streaming reasoning and text deltas.
 * **`session/cancel`** (a notification): Aborts the running model request and tool call, stops the answer's remaining tool calls, restores state to the last checkpoint, and answers the pending `session/prompt` with `stopReason: "cancelled"`.
 * **`_session/steering`**: A message for the running turn (buzz-acp's `turn_handling: steer`), answered `injected`. It
