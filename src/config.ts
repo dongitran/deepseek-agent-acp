@@ -48,20 +48,6 @@ export function apiKeyProblem(key: string): string | null {
   return null;
 }
 
-/** How many characters of the key in a row make a text unfit to quote. */
-const KEY_FRAGMENT_LENGTH = 4;
-
-/** Whether `text` repeats any part of `key`: the API may name the key it refused, mostly masked. */
-export function quotesApiKey(text: string, key: string): boolean {
-  const width = Math.min(KEY_FRAGMENT_LENGTH, key.length);
-  for (let at = 0; width > 0 && at + width <= key.length; at++) {
-    if (text.includes(key.slice(at, at + width))) {
-      return true;
-    }
-  }
-  return false;
-}
-
 // ============================================================================
 // Model
 // ============================================================================

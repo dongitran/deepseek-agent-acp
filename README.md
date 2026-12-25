@@ -199,7 +199,7 @@ A client that asked for `protocolVersion` 1, as Buzz 1.x does, gets a JSON-RPC e
 as its message, after the same notice and rollback. That is how ACP fails a turn, and only on such an error does Buzz 1.x
 say in the thread that the turn failed. The code is `-32000` (ACP's "authentication required", on which Buzz 1.x asks to
 sign in) when the API key is missing, malformed or refused (HTTP 401), and `-32603` otherwise. The message of a refused
-key holds no part of it.
+key says which setting to fix and repeats nothing the API said.
 
 ### When a model call fails
 

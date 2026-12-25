@@ -5,12 +5,13 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
-import { apiKeyProblem, quotesApiKey } from '../dist/config.js';
+import { apiKeyProblem } from '../dist/config.js';
 import { runAdapter, sse, text } from './helpers/acp.mjs';
 
 const HEAD = 'sk-4fJ8qLm2ZxQe';
 const TAIL = 'Vb7RtKp9Wd3NhY';
 const KEY = `${HEAD}${TAIL}`;
+const REFUSED = 'DeepSeek API error (HTTP 401): the API rejected DEEPSEEK_API_KEY. Set a valid key and restart the agent.';
 
 const MALFORMED = [
   ['a space', `${HEAD} ${TAIL}`],
@@ -22,13 +23,20 @@ const MALFORMED = [
   ['a character outside Latin-1', `${HEAD}\u2028${TAIL}`]
 ];
 
-/** No four characters of the key in a row are in anything the adapter wrote to the client, its log or a span. */
-function assertKeyHidden(run) {
+/**
+ * No four characters of the key in a row, and none of `more`, are in anything the adapter wrote to the client, its log
+ * or a span.
+ */
+function assertKeyHidden(run, ...more) {
   const written = `${run.stdout}\n${run.stderr}\n${JSON.stringify(run.spans)}`;
+  const parts = [...more];
   for (const half of [HEAD, TAIL]) {
     for (let at = 0; at + 4 <= half.length; at++) {
-      assert.ok(!written.includes(half.slice(at, at + 4)), `part of the key was written: ${half.slice(at, at + 4)}`);
+      parts.push(half.slice(at, at + 4));
     }
+  }
+  for (const part of parts) {
+    assert.ok(!written.includes(part), `part of the key was written: ${part}`);
   }
 }
 
@@ -50,14 +58,6 @@ test('apiKeyProblem: a key is one run of visible ASCII', () => {
     assert.match(problem, /DEEPSEEK_API_KEY is malformed/, what);
     assert.ok(!problem.includes(HEAD) && !problem.includes(TAIL), what);
   }
-});
-
-test('quotesApiKey: any four characters of the key in a row', () => {
-  assert.equal(quotesApiKey(`Your api key: ****${KEY.slice(-4)} is invalid`, KEY), true);
-  assert.equal(quotesApiKey(`Received key ${KEY.slice(0, 6)}...`, KEY), true);
-  assert.equal(quotesApiKey('Authentication Fails (governor)', KEY), false);
-  assert.equal(quotesApiKey('bad key ab', 'ab'), true);
-  assert.equal(quotesApiKey('anything', ''), false);
 });
 
 for (const [what, key] of MALFORMED) {
@@ -91,34 +91,27 @@ test('white space around the key is not part of it', async () => {
   assert.equal(run.responses[0].result.stopReason, 'end_turn');
 });
 
-test('a refused key answers -32000 without the part of it that the API quotes back', async () => {
-  const run = await runAdapter({
-    env: { DEEPSEEK_API_KEY: KEY },
-    protocolVersion: 1,
-    trace: true,
-    reply: refuse(401, `Authentication Fails, Your api key: ****${KEY.slice(-4)} is invalid`)
+// DeepSeek names a refused key by its last four characters, as it received them.
+for (const [what, key, lastFour] of [
+  ['as it is', KEY, KEY.slice(-4)],
+  ['left in double quotes', `"${KEY}"`, `${KEY.slice(-3)}"`],
+  ['with a \\n typed out after it', `${KEY}\\n`, `${KEY.slice(-2)}\\n`]
+]) {
+  test(`a refused key ${what} answers -32000 with nothing the API said`, async () => {
+    const run = await runAdapter({
+      env: { DEEPSEEK_API_KEY: key },
+      protocolVersion: 1,
+      trace: true,
+      reply: refuse(401, `Authentication Fails, Your api key: ****${lastFour} is invalid`)
+    });
+
+    const [failed] = run.responses;
+    assert.equal(failed.error.code, -32000);
+    assert.equal(failed.error.message, REFUSED);
+    assert.equal(run.requests.length, 1);
+    assertKeyHidden(run, '****', KEY.slice(-2));
   });
-
-  const [failed] = run.responses;
-  assert.equal(failed.error.code, -32000);
-  assert.equal(
-    failed.error.message,
-    'DeepSeek API error (HTTP 401): the API rejected DEEPSEEK_API_KEY. Set a valid key and restart the agent.'
-  );
-  assert.equal(run.requests.length, 1);
-  assertKeyHidden(run);
-});
-
-test('a refusal that quotes nothing of the key keeps the API text', async () => {
-  const run = await runAdapter({
-    env: { DEEPSEEK_API_KEY: KEY },
-    protocolVersion: 1,
-    reply: refuse(401, 'Authentication Fails (governor)')
-  });
-
-  assert.equal(run.responses[0].error.code, -32000);
-  assert.match(run.responses[0].error.message, /rejected DEEPSEEK_API_KEY\..* The API said: .*\(governor\)/);
-});
+}
 
 for (const [what, env] of [
   ['refused', { DEEPSEEK_API_KEY: KEY }],

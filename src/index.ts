@@ -42,7 +42,6 @@ import {
   PRESERVED_DEEPSEEK_CONFIG,
   apiKeyProblem,
   describeReasoning,
-  quotesApiKey,
   resolveBaseUrl,
   resolveFallbackModel,
   resolveFirstEventTimeoutMs,
@@ -735,16 +734,14 @@ function logStream(model: string, stats: StreamStats): void {
 }
 
 /**
- * The message of a request the API did not accept, with the API's own text. A known secret in that text is redacted. For
- * a refused key (HTTP 401) it says which setting to mend, and leaves the API's text out when that quotes part of the key.
+ * The message of a request the API did not accept. For a refused key (HTTP 401) it says which setting to mend and repeats
+ * nothing the API said; any other error carries the API's text, with known secrets redacted.
  */
 function describeApiError(status: number, apiText: string): string {
-  const said = redactSecrets(apiText);
-  if (status !== 401) {
-    return `DeepSeek API error (HTTP ${status.toString()}): ${said}`;
+  if (status === 401) {
+    return 'DeepSeek API error (HTTP 401): the API rejected DEEPSEEK_API_KEY. Set a valid key and restart the agent.';
   }
-  const refused = 'DeepSeek API error (HTTP 401): the API rejected DEEPSEEK_API_KEY. Set a valid key and restart the agent.';
-  return quotesApiKey(said, DEEPSEEK_API_KEY) ? refused : `${refused} The API said: ${said}`;
+  return `DeepSeek API error (HTTP ${status.toString()}): ${redactSecrets(apiText)}`;
 }
 
 /**
