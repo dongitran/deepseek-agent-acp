@@ -131,7 +131,7 @@ deepseek-agent-acp
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `DEEPSEEK_API_KEY` | *(Required)* | DeepSeek API key (or `DEEPSEEK_AUTH_TOKEN`). |
+| `DEEPSEEK_API_KEY` | *(Required)* | DeepSeek API key (or `DEEPSEEK_AUTH_TOKEN`). White space around it is ignored. A key with anything but visible ASCII inside is malformed: no call is sent with it, and the failed turn says so. |
 | `DEEPSEEK_MODEL` | `deepseek-flash` | Target model (for example `deepseek-flash`, `deepseek-v4-pro`). The default thinks unless `DEEPSEEK_THINKING=disabled`, and DeepSeek ignores `DEEPSEEK_TEMPERATURE` while a model thinks. |
 | `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | Base endpoint URL for completions API. Every call sends the API key to it, so it must be `https://`, or `http://` to this machine (`localhost`, `127.0.0.0/8`, `[::1]`: a local mock or proxy). Since 0.8.0 any other value refuses every model call before it connects: the start-up log and the failed turn say why. |
 | `DEEPSEEK_TEMPERATURE` | `0.0` | Sampling temperature. |
@@ -195,9 +195,11 @@ Buzz 1.x gives an agent its own tools that way, and runs only an agent whose `in
 | `cancelled` | The client sent `session/cancel` or `session/close`. The model request, the tool list and the tool call in progress are cut short at once (the MCP server is told with `notifications/cancelled`; a server that ignores it may still finish that call), the answer's remaining tool calls never run, a steer that arrives after the cancel is answered `promptRequired`, and the turn is rolled back. ACP requires this stop reason; buzz-acp waits only 5 s for it, so the answer comes at once, not when a tool would end. |
 | `error` | A model call failed for good (see [When a model call fails](#when-a-model-call-fails)) and the session was rolled back; only for a client that did not ask for `protocolVersion` 1. Not an ACP value: buzz-acp, which asks for 2, answers it by respawning the adapter and re-queueing the prompt. |
 
-A client that asked for `protocolVersion` 1, as Buzz 1.x does, gets the JSON-RPC error `-32603` for a failed turn, with
-the cause as its message, after the same notice and rollback. That is how ACP fails a turn, and only on such an error
-does Buzz 1.x say in the thread that the turn failed.
+A client that asked for `protocolVersion` 1, as Buzz 1.x does, gets a JSON-RPC error for a failed turn, with the cause
+as its message, after the same notice and rollback. That is how ACP fails a turn, and only on such an error does Buzz 1.x
+say in the thread that the turn failed. The code is `-32000` (ACP's "authentication required", on which Buzz 1.x asks to
+sign in) when the API key is missing, malformed or refused (HTTP 401), and `-32603` otherwise. The message of a refused
+key holds no part of it.
 
 ### When a model call fails
 
@@ -208,8 +210,8 @@ up to `DEEPSEEK_MAX_RETRIES` times (default 2), after 1 s, then 2 s, 4 s, …:
 - **What is retried.** HTTP 408, 429 and 5xx (DeepSeek's 500 and 503, a gateway's 502 or 504), a connection lost
   before or during the response, no response within `DEEPSEEK_REQUEST_TIMEOUT_MS`, a stream silent for that long, no
   useful event within `DEEPSEEK_FIRST_EVENT_TIMEOUT_MS`, and a response that ends before any useful event. A 400, 401,
-  402 or 422 is not: the same request would fail the same way. Neither is a call refused before it is sent: no API key,
-  or a `DEEPSEEK_BASE_URL` the key may not go to.
+  402 or 422 is not: the same request would fail the same way. Neither is a call refused before it is sent: a missing or
+  malformed API key, or a `DEEPSEEK_BASE_URL` the key may not go to.
 - **Only before any text.** A call whose text or reasoning had already been streamed to the client is not sent again,
   so nothing is shown twice. Nothing else of a failed call is ever applied: its tool calls run only after its stream
   has ended, so a retry sends exactly the same messages and repeats no tool call.

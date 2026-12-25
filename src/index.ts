@@ -40,7 +40,9 @@ import { awaitsBuzzReply, postsBuzzMessage } from './buzz-app.js';
 import {
   DEFAULT_MODEL,
   PRESERVED_DEEPSEEK_CONFIG,
+  apiKeyProblem,
   describeReasoning,
+  quotesApiKey,
   resolveBaseUrl,
   resolveFallbackModel,
   resolveFirstEventTimeoutMs,
@@ -54,9 +56,11 @@ import {
   resolveWrapupIterations
 } from './config.js';
 import {
+  ApiKeyError,
   ModelEmptyStreamError,
   ModelHttpError,
   ModelTimeoutError,
+  isApiKeyError,
   isRetryableModelError,
   isStall,
   retryDelayMs
@@ -65,6 +69,7 @@ import { ModelRouter } from './model-route.js';
 import {
   extractPostedEventId,
   initTelemetry,
+  redactSecrets,
   registerSecret,
   parseNostrContext,
   type LlmSpanHandle,
@@ -121,7 +126,8 @@ console.error = (...args: unknown[]) => {
 // Loads key into in-memory constant and immediately deletes environment variables.
 // ============================================================================
 export function loadSecretKey(secretsPath = '/run/agent-secrets/env'): string {
-  let key = process.env.DEEPSEEK_API_KEY ?? process.env.DEEPSEEK_AUTH_TOKEN ?? '';
+  // Trimmed, as a key from the secrets file is: a line break after the key in an env file is not part of it.
+  let key = (process.env.DEEPSEEK_API_KEY ?? process.env.DEEPSEEK_AUTH_TOKEN ?? '').trim();
   if (!key && fs.existsSync(secretsPath)) {
     try {
       const fileData = fs.readFileSync(secretsPath, 'utf-8');
@@ -161,8 +167,12 @@ export function loadSecretKey(secretsPath = '/run/agent-secrets/env'): string {
 }
 
 const DEEPSEEK_API_KEY = loadSecretKey();
+// Null when the key can be sent; otherwise every model call fails with this, and the key goes nowhere.
+const API_KEY_PROBLEM = apiKeyProblem(DEEPSEEK_API_KEY);
 if (!DEEPSEEK_API_KEY) {
   console.warn('DEEPSEEK_API_KEY is not set. Ensure secrets are provided in environment or secrets file.');
+} else if (API_KEY_PROBLEM !== null) {
+  console.warn(API_KEY_PROBLEM);
 }
 registerSecret(DEEPSEEK_API_KEY);
 
@@ -725,6 +735,19 @@ function logStream(model: string, stats: StreamStats): void {
 }
 
 /**
+ * The message of a request the API did not accept, with the API's own text. A known secret in that text is redacted. For
+ * a refused key (HTTP 401) it says which setting to mend, and leaves the API's text out when that quotes part of the key.
+ */
+function describeApiError(status: number, apiText: string): string {
+  const said = redactSecrets(apiText);
+  if (status !== 401) {
+    return `DeepSeek API error (HTTP ${status.toString()}): ${said}`;
+  }
+  const refused = 'DeepSeek API error (HTTP 401): the API rejected DEEPSEEK_API_KEY. Set a valid key and restart the agent.';
+  return quotesApiKey(said, DEEPSEEK_API_KEY) ? refused : `${refused} The API said: ${said}`;
+}
+
+/**
  * One attempt of a model call, to `model`. Text and reasoning deltas go out as message and thought chunks of one
  * message, and `progress.streamed` says some did. DEEPSEEK_REQUEST_TIMEOUT_MS bounds the wait for the response headers and the silences of its stream;
  * `firstEventTimeoutMs` bounds the wait from sending the request to its first useful event, which keep-alive comments
@@ -759,8 +782,8 @@ async function streamModelAnswer(
     return msg;
   });
 
-  if (!DEEPSEEK_API_KEY) {
-    throw new Error('DEEPSEEK_API_KEY is missing or empty. Cannot authenticate with DeepSeek API.');
+  if (API_KEY_PROBLEM !== null) {
+    throw new ApiKeyError(API_KEY_PROBLEM);
   }
   // A plain Error: not retried, and the turn ends with this text, so the person sees why.
   if (ENDPOINT.refusal !== null) {
@@ -824,7 +847,7 @@ async function streamModelAnswer(
         // The status is known: it, not the body that never came, decides whether the call is sent again.
         errorText = `(its body did not arrive: ${bodyErr instanceof Error ? bodyErr.message : String(bodyErr)})`;
       }
-      const message = `DeepSeek API error (HTTP ${response.status.toString()}): ${errorText}`;
+      const message = describeApiError(response.status, errorText);
       llmSpan?.end(undefined, message);
       throw new ModelHttpError(response.status, message);
     }
@@ -1435,8 +1458,8 @@ async function handleSessionPrompt(id?: string | number, params?: Record<string,
 
     if (clientProtocolVersion === 1) {
       // ACP answers a failed turn with a JSON-RPC error, and only on one does Buzz 1.x say in the thread that the turn
-      // failed. Not -32000: ACP reads that code as "sign in first".
-      sendResponse(id, null, { code: -32603, message: msg });
+      // failed. ACP reads -32000 as "sign in first": only for an API key that has to be replaced.
+      sendResponse(id, null, { code: isApiKeyError(err) ? -32000 : -32603, message: msg });
     } else {
       // Known deviation, left as is: `error` is not an ACP stop reason. buzz-acp (it asks for protocolVersion 2) treats
       // it as a protocol error and answers by respawning this process and re-queueing the prompt with backoff, which is

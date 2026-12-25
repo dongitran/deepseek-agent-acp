@@ -28,6 +28,41 @@ export const PRESERVED_DEEPSEEK_CONFIG: ReadonlySet<string> = new Set([
 ]);
 
 // ============================================================================
+// API key
+// ============================================================================
+
+/**
+ * What stops `key` from being used, or null. The key is sent in an HTTP header as it is, so it has to be one run of
+ * visible ASCII: a space, a line break or any other character means something else got into it.
+ */
+export function apiKeyProblem(key: string): string | null {
+  if (key === '') {
+    return 'DEEPSEEK_API_KEY is missing or empty. Cannot authenticate with DeepSeek API.';
+  }
+  if (!/^[\x21-\x7e]+$/.test(key)) {
+    return (
+      'DEEPSEEK_API_KEY is malformed: it holds a space, a line break or another character that is not part of an ' +
+      'API key. Set it to the key alone and restart the agent.'
+    );
+  }
+  return null;
+}
+
+/** How many characters of the key in a row make a text unfit to quote. */
+const KEY_FRAGMENT_LENGTH = 4;
+
+/** Whether `text` repeats any part of `key`: the API may name the key it refused, mostly masked. */
+export function quotesApiKey(text: string, key: string): boolean {
+  const width = Math.min(KEY_FRAGMENT_LENGTH, key.length);
+  for (let at = 0; width > 0 && at + width <= key.length; at++) {
+    if (text.includes(key.slice(at, at + width))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// ============================================================================
 // Model
 // ============================================================================
 
