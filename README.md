@@ -22,7 +22,7 @@
 
 ## 🌟 Overview
 
-**`deepseek-agent-acp`** is a high-performance [Agent Client Protocol (ACP)](https://agentclientprotocol.org) adapter designed specifically for **DeepSeek** models (`deepseek-reasoner`, `deepseek-chat`).
+**`deepseek-agent-acp`** is a high-performance [Agent Client Protocol (ACP)](https://agentclientprotocol.org) adapter designed specifically for **DeepSeek** models (`deepseek-flash`, `deepseek-v4-pro`).
 
 It bridges headless orchestrators, team chat relays, and multi-agent harnesses with DeepSeek's native completions API over standard line-delimited `stdio` JSON-RPC. It features native 3-phase streaming (CoT reasoning tokens, content deltas, and tool calls), strict stdio isolation, transactional rollback on cancellation, and full tool execution delegation to Model Context Protocol (MCP) servers.
 
@@ -116,7 +116,7 @@ npm install -g deepseek-agent-acp
 
 ```bash
 export DEEPSEEK_API_KEY="sk-your-deepseek-api-key"
-export DEEPSEEK_MODEL="deepseek-chat" # or "deepseek-reasoner"
+export DEEPSEEK_MODEL="deepseek-flash" # the default; or "deepseek-v4-pro"
 export ACP_MCP_COMMAND="buzz-dev-mcp" # or your MCP server command
 
 deepseek-agent-acp
@@ -129,7 +129,7 @@ deepseek-agent-acp
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `DEEPSEEK_API_KEY` | *(Required)* | DeepSeek API key (or `DEEPSEEK_AUTH_TOKEN`). |
-| `DEEPSEEK_MODEL` | `deepseek-chat` | Target model (for example `deepseek-flash`, `deepseek-chat`, `deepseek-reasoner`). |
+| `DEEPSEEK_MODEL` | `deepseek-flash` | Target model (for example `deepseek-flash`, `deepseek-v4-pro`). The default thinks unless `DEEPSEEK_THINKING=disabled`, and DeepSeek ignores `DEEPSEEK_TEMPERATURE` while a model thinks. |
 | `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | Base endpoint URL for completions API. Every call sends the API key to it, so it must be `https://`, or `http://` to this machine (`localhost`, `127.0.0.0/8`, `[::1]`: a local mock or proxy). Since 0.8.0 any other value refuses every model call before it connects: the start-up log and the failed turn say why. |
 | `DEEPSEEK_TEMPERATURE` | `0.0` | Sampling temperature. |
 | `DEEPSEEK_THINKING` | *(unset: API default)* | `enabled` or `disabled`, sent as `thinking.type`. DeepSeek models think by default, so set `disabled` for a zero-thinking agent. |
