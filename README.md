@@ -145,7 +145,7 @@ deepseek-agent-acp
 | `ACP_SYSTEM_PROMPT_FILE` | `./system-prompt.md` | Path to custom system instructions. |
 | `ACP_MAX_ITERATIONS` | `15` (`25` for coder/builder) | Maximum model calls in one `session/prompt` turn, a positive integer (`BUZZ_MAX_ITERATIONS` is the fallback); a turn it stops still gets the wrap-up's `ACP_WRAPUP_ITERATIONS` calls. Every tool call costs one iteration, so an agent that stays in one turn for minutes (a meeting call that loops on `meeting_wait`) must raise it. |
 | `ACP_WRAPUP_ITERATIONS` | `2` | Model calls a turn still gets after the circuit breaker or the iteration limit stopped it, so the model can tell the person why: an integer from 0 to 5, `0` turns the wrap-up off. See [When the adapter stops a turn](#when-the-adapter-stops-a-turn). |
-| `ACP_REPLY_NUDGES` | `1` | How many times a turn that answers a Buzz event and ends with an answer in its own text, having posted nothing, is asked to post it: an integer from 0 to 3, `0` turns it off. See [When a turn ends without posting](#when-a-turn-ends-without-posting). |
+| `ACP_REPLY_NUDGES` | `1` | How many times a turn that answers somebody in Buzz and ends with an answer in its own text, having posted nothing, is asked to post it: an integer from 0 to 3, `0` turns it off. A Buzz 1.x mention is asked once at most. See [When a turn ends without posting](#when-a-turn-ends-without-posting). |
 | `MCP_CONNECT_TIMEOUT_MS` | `30000` | How long an HTTP MCP server of `session/new` may take to connect and list its tools, and each later tool list (ms), a positive integer up to 2147483647. The servers of a session connect side by side. Buzz 1.x gives `session/new` 60 s. See [HTTP MCP servers](#http-mcp-servers). |
 | `MCP_TOOL_TIMEOUT_MS` | `60000` | How long one MCP tool call may run (ms), a positive integer up to 2147483647. It is the MCP request's own timeout: at that bound the call ends with the error `Tool execution timed out after <ms>ms` and the server is told to stop it (`notifications/cancelled`). Up to 0.5.1 the SDK's default of 60 s cut every longer value to 60 s. |
 | `OTEL_*`, `PHOENIX_*` | *(unset: no tracing)* | Tracing to Arize Phoenix and what it records: see [Tracing](#-tracing-opentelemetry--arize-phoenix). |
@@ -185,20 +185,25 @@ Buzz 1.x gives an agent its own tools that way, and runs only an agent whose `in
 
 ### Stop reasons
 
-`session/prompt` always ends with an ACP stop reason, so clients such as buzz-acp never see a protocol error:
+`session/prompt` is answered with a stop reason. The one exception is a failed turn of a client that asked for
+`protocolVersion` 1 in `initialize`, which is answered with a JSON-RPC error (below).
 
 | `stopReason` | When |
 | :--- | :--- |
 | `end_turn` | The model finished, or the circuit breaker stopped a loop of failing tool calls: the notice is streamed as text, and the [wrap-up](#when-the-adapter-stops-a-turn) runs first. |
 | `max_turn_requests` | The turn used all `ACP_MAX_ITERATIONS` model calls: a notice is streamed, the [wrap-up](#when-the-adapter-stops-a-turn) runs first, and the client may rotate the session. |
 | `cancelled` | The client sent `session/cancel` or `session/close`. The model request, the tool list and the tool call in progress are cut short at once (the MCP server is told with `notifications/cancelled`; a server that ignores it may still finish that call), the answer's remaining tool calls never run, a steer that arrives after the cancel is answered `promptRequired`, and the turn is rolled back. ACP requires this stop reason; buzz-acp waits only 5 s for it, so the answer comes at once, not when a tool would end. |
-| `error` | A model call failed for good (see [When a model call fails](#when-a-model-call-fails)) and the session was rolled back. Not an ACP value: buzz-acp answers it by respawning the adapter and re-queueing the prompt. |
+| `error` | A model call failed for good (see [When a model call fails](#when-a-model-call-fails)) and the session was rolled back; only for a client that did not ask for `protocolVersion` 1. Not an ACP value: buzz-acp, which asks for 2, answers it by respawning the adapter and re-queueing the prompt. |
+
+A client that asked for `protocolVersion` 1, as Buzz 1.x does, gets the JSON-RPC error `-32603` for a failed turn, with
+the cause as its message, after the same notice and rollback. That is how ACP fails a turn, and only on such an error
+does Buzz 1.x say in the thread that the turn failed.
 
 ### When a model call fails
 
 A turn can be long: a meeting twin's whole call is one turn of hundreds of model calls, and a turn that fails is rolled
-back and answered `error`. So a model call that fails in a way that may pass is sent again, up to
-`DEEPSEEK_MAX_RETRIES` times (default 2), after 1 s, then 2 s, 4 s, …:
+back (see [Stop reasons](#stop-reasons) for its answer). So a model call that fails in a way that may pass is sent again,
+up to `DEEPSEEK_MAX_RETRIES` times (default 2), after 1 s, then 2 s, 4 s, …:
 
 - **What is retried.** HTTP 408, 429 and 5xx (DeepSeek's 500 and 503, a gateway's 502 or 504), a connection lost
   before or during the response, no response within `DEEPSEEK_REQUEST_TIMEOUT_MS`, a stream silent for that long, no
@@ -238,9 +243,8 @@ back and answered `error`. So a model call that fails in a way that may pass is 
   when it starts during a cooldown (fallback, primary, fallback), 90 s otherwise.
 - **Cancel.** A `session/cancel` during the wait before a retry answers `cancelled` at once.
 - Each attempt has its own LLM span, named after the model it asked; a retry's carries `deepseek.retry` (1 for the
-  first retry), a fallback attempt's `deepseek.fallback`. A call that fails for good ends the turn with `error`, as
-  before. `DEEPSEEK_MAX_RETRIES=0` turns retries off: the first failure ends the
-  turn.
+  first retry), a fallback attempt's `deepseek.fallback`. A call that fails for good fails the turn (see
+  [Stop reasons](#stop-reasons)). `DEEPSEEK_MAX_RETRIES=0` turns retries off: the first failure ends the turn.
 
 ### When the adapter stops a turn
 
@@ -249,9 +253,9 @@ with the same error twice in a row (the same error text from another tool, such 
 repeat), or after 5 tool errors in a row whatever their tools; a successful call starts both counts again. A result
 that is not an error, such as a meeting gate's refusal `{"ok": false, ...}`, counts as a success.
 
-A client such as buzz-acp relays nothing the agent writes as text: the agent reaches people only through its tools (a
-reply tool, speech in a call, the `buzz` CLI). Ended there, such a turn would leave the person who asked without a
-word. So the model first gets a **wrap-up**: up to `ACP_WRAPUP_ITERATIONS` (default 2) more model calls, after one
+buzz-acp and Buzz 1.x relay nothing the agent writes as text: the agent reaches people only through its tools (a reply
+tool, speech in a call, the `buzz` CLI, Buzz 1.x's `send`). Ended there, such a turn would leave the person who asked
+without a word. So the model first gets a **wrap-up**: up to `ACP_WRAPUP_ITERATIONS` (default 2) more model calls, after one
 user message from the adapter that starts with `[deepseek-agent-acp: this turn is being stopped]`. It says why the
 turn stops and asks the model to tell the person who asked, in one short message, the way it normally answers them,
 and then stop.
@@ -264,7 +268,8 @@ and then stop.
 - **No quoting.** The notice never repeats the error text. A tool's output stays in its tool message, as data, and
   never becomes an instruction from the user.
 - **End.** The wrap-up ends at its budget, on an answer without tool calls, once a tool posted a message (a Buzz
-  event id in its output, so it never posts twice), or when its own breaker trips.
+  event id in its output, or a successful send, reply or edit of Buzz 1.x's tools, so it never posts twice), or when
+  its own breaker trips.
 - **Failure.** If a wrap-up call fails (HTTP error, timeout), the wrap-up ends and the turn ends as the stop ended it:
   committed, with the same stop reason. What the wrap-up already did stays, with the notice that asked for it; a notice
   nothing answered is taken out. A `session/cancel` during the wrap-up, even while one of its tool calls runs, rolls the
@@ -274,20 +279,31 @@ and then stop.
 ### When a turn ends without posting
 
 A model can also finish a turn on its own and still leave the person without a word: it writes its whole answer as the
-turn's text and never calls its reply tool. A client such as buzz-acp relays that text to nobody. On 2026-11-30 a meeting
-twin on `deepseek-flash` did so in two turns of three of a text eval (replays of the recorded calls: about one answer in
-twelve at temperature 0, with or without notes from its memory). Since 0.7.0 the adapter asks the model to post it:
+turn's text and never calls its reply tool. Neither buzz-acp nor Buzz 1.x relays that text to anybody. On 2026-11-30 a
+meeting twin on `deepseek-flash` did so in two turns of three of a text eval (replays of the recorded calls: about one
+answer in twelve at temperature 0, with or without notes from its memory). Since 0.7.0 the adapter asks the model to
+post it:
 
-- **When.** The turn answers a Buzz event (its prompt names an `Event ID:`, as buzz-acp's envelope does), no tool call of
-  the turn posted a message (a Buzz event id in its output, as the wrap-up reads it), the model's last answer has text,
-  and the turn has a call left under its iteration limit. A prompt that is no Buzz event is a client that shows the text,
-  and an answer with no text is silence the model chose: neither is asked.
-- **How.** One user message from the adapter, starting with `[deepseek-agent-acp: nothing posted]`: the answer reached
-  nobody; post it the way you normally answer, then stop. It names no tool. The unposted answer stays in the history
-  before it, so the model posts what it wrote. Up to `ACP_REPLY_NUDGES` (default 1) such messages a turn; a model that
-  still posts nothing ends the turn as before, with `end_turn`, and stderr says so (`[REPLY NUDGE]`).
-- **Trace.** The turn's span carries `deepseek.reply_nudges`, the number of nudges, and links the post they brought as any
-  reply (`nostr.posted_event_id`).
+- **When.** The turn waits for an answer, no tool call of the turn posted a message, the model's last answer has text,
+  and the turn has a call left under its iteration limit. An answer with no text is silence the model chose, and is not
+  asked about.
+  - Under buzz-acp, the turn answers a Buzz event: its prompt names an `Event ID:`. A post is a Buzz event id in a
+    tool's output, as the wrap-up reads it.
+  - Under Buzz 1.x, known by the posting tools of its `buzz` server, the turn delivers a mention or DM: a `<mention>`
+    section and the message's `<buzz-event>`. A post is a successful `send`, `reply_in_subthread` or `edit`; a `react`
+    posts no message. The turn of a wake, a watch or a timer is not asked, nor is one Buzz gives again after an
+    interruption, which may have posted already.
+  - Any other prompt is from a client that shows the text.
+- **How.** One user message from the adapter, starting with `[deepseek-agent-acp: nothing posted]`. The unposted answer
+  stays in the history before it, so the model posts what it wrote. A model that still posts nothing ends the turn as
+  before, with `end_turn`, and stderr says so (`[REPLY NUDGE]`).
+  - Under buzz-acp it says the answer reached nobody: post it the way you normally answer, then stop. It names no tool.
+    Up to `ACP_REPLY_NUDGES` (default 1) such messages a turn.
+  - Buzz 1.x wants a reply only when the message asked something or the turn has something to tell, and the prompt
+    cannot say which. So the message asks for a post with the send tool in that case, and otherwise lets the model stop
+    without posting. It is sent once at most.
+- **Trace.** The turn's span carries `deepseek.reply_nudges`, the number of nudges, and under buzz-acp links the post
+  they brought as any reply (`nostr.posted_event_id`).
 - `ACP_REPLY_NUDGES=0` ends such a turn at once, as 0.6.0 did.
 
 ---
@@ -378,7 +394,8 @@ only where everyone who can open the Phoenix project may read those conversation
 
 ### Requests
 * **`initialize`**: Exchanges protocol version (`1`), agent metadata, `agentCapabilities` (HTTP MCP servers,
-  `session/close`) and `capabilities` (`streaming`, `tools`, `sessionCancellation`).
+  `session/close`) and `capabilities` (`streaming`, `tools`, `sessionCancellation`). The `protocolVersion` the client
+  asks for decides how a failed turn is answered ([Stop reasons](#stop-reasons)).
 * **`session/new`**: Initializes a fresh session instance with an isolated message history and system prompt, and
   connects to the [HTTP MCP servers](#http-mcp-servers) it passes.
 * **`session/close`**: Cancels the session's running turn, drops the session and closes its HTTP MCP connections.

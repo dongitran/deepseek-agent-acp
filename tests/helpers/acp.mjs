@@ -71,10 +71,11 @@ export async function waitFor(find, timeoutMs, what = 'the adapter') {
 
 /**
  * Runs `prompts` in order on one session. With `mcpServers`, the session is opened first as Buzz opens one (initialize,
- * then session/new), and a failed session/new runs no prompt. `reply(res, n, body)` answers the n-th chat-completions
- * request (1-based). `onPrompt(index, client)` runs after a prompt is sent and before its response is awaited, and
- * `after(client)` once every prompt is answered; `client` is { send, sendLine, stdout, sessionId }. The mock DeepSeek
- * listens on `host`, an IPv4 address, and DEEPSEEK_BASE_URL points there unless `env` says otherwise.
+ * then session/new), and a failed session/new runs no prompt. `protocolVersion` sends initialize first with it (Buzz 1.x
+ * asks for 1, buzz-acp for 2). `reply(res, n, body)` answers the n-th chat-completions request (1-based).
+ * `onPrompt(index, client)` runs after a prompt is sent and before its response is awaited, and `after(client)` once
+ * every prompt is answered; `client` is { send, sendLine, stdout, sessionId }. The mock DeepSeek listens on `host`, an
+ * IPv4 address, and DEEPSEEK_BASE_URL points there unless `env` says otherwise.
  * Returns the responses (in prompt order), every stdout message in order and its notifications, the request bodies, the
  * TCP connections they came on, the tools the MCP server ran, stdout, stderr, the initialize and session/new responses,
  * and — with `trace: true` — the spans Phoenix received.
@@ -83,6 +84,7 @@ export async function runAdapter({
   env = {},
   prompts = ['Join the call'],
   mcpServers,
+  protocolVersion,
   reply,
   onPrompt,
   after,
@@ -151,14 +153,16 @@ export async function runAdapter({
     let initialize;
     let session;
     let sessionId = SESSION_ID;
-    if (mcpServers) {
+    if (mcpServers || protocolVersion !== undefined) {
       send({
         jsonrpc: '2.0',
         id: 'init',
         method: 'initialize',
-        params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'buzz' } }
+        params: { protocolVersion: protocolVersion ?? 1, clientCapabilities: {}, clientInfo: { name: 'buzz' } }
       });
       initialize = await answerTo('init', 'initialize');
+    }
+    if (mcpServers) {
       send({ jsonrpc: '2.0', id: 'new', method: 'session/new', params: { cwd: process.cwd(), mcpServers } });
       session = await answerTo('new', 'session/new');
       sessionId = session.result?.sessionId;

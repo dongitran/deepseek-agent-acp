@@ -270,6 +270,20 @@ export function replyNudgeNotice(): string {
   ].join('\n');
 }
 
+/**
+ * The same for a mention of Buzz 1.x (src/buzz-app.ts). Buzz asks for an answer only when the message asked something or
+ * the turn has something to tell, so this one does not insist.
+ */
+export function mentionNudgeNotice(): string {
+  return [
+    REPLY_NUDGE_HEADER,
+    'You ended this turn with text of your own, which nobody sees: you have posted no message.',
+    'If the message asked you something, or your turn produced a result, a blocker or a question, post it now with your ' +
+      'send tool, where the instructions of this turn say to, then stop. Do not start any other work. If it needs no ' +
+      'reply, stop without posting.'
+  ].join('\n');
+}
+
 /** The result of a wrap-up call that did not run because it repeats a call that tripped the breaker under `rule`. */
 export function refusedToolError(name: string, rule: BreakerRule = 'repeat'): string {
   const tool = name.slice(0, 64);
