@@ -16,7 +16,7 @@ function spawnAdapter(env = {}) {
       ...process.env,
       NODE_PATH: NODE_MODULES_PATH,
       DEEPSEEK_API_KEY: 'sk-test-mock-key-12345678901234567890',
-      DEEPSEEK_MODEL: 'deepseek-chat',
+      DEEPSEEK_MODEL: 'deepseek-flash',
       ...env
     }
   });
@@ -618,7 +618,7 @@ test('CoT Invariant unconditionally preserves reasoning_content regardless of mo
 
   const { child, send, waitResponse } = spawnAdapter({
     DEEPSEEK_BASE_URL: mockBaseUrl,
-    DEEPSEEK_MODEL: 'deepseek-chat'
+    DEEPSEEK_MODEL: 'deepseek-flash'
   });
 
   try {

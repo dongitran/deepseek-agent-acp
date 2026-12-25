@@ -28,6 +28,16 @@ export const PRESERVED_DEEPSEEK_CONFIG: ReadonlySet<string> = new Set([
 ]);
 
 // ============================================================================
+// Model
+// ============================================================================
+
+/**
+ * The model asked for when DEEPSEEK_MODEL is unset. DeepSeek turns thinking on for it unless the request says
+ * otherwise (DEEPSEEK_THINKING=disabled).
+ */
+export const DEFAULT_MODEL = 'deepseek-flash';
+
+// ============================================================================
 // Endpoint
 // ============================================================================
 

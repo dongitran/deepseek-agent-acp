@@ -34,6 +34,7 @@ import {
 import { McpClient, type OpenAIFunctionTool } from './mcp-client.js';
 import { PACKAGE_VERSION } from './package-info.js';
 import {
+  DEFAULT_MODEL,
   PRESERVED_DEEPSEEK_CONFIG,
   describeReasoning,
   resolveBaseUrl,
@@ -168,7 +169,7 @@ const telemetryService: TelemetryService | null = initTelemetry({
 
 // Configuration
 const ENDPOINT = resolveBaseUrl(process.env);
-const MODEL = process.env.DEEPSEEK_MODEL ?? 'deepseek-chat';
+const MODEL = process.env.DEEPSEEK_MODEL ?? DEFAULT_MODEL;
 const TEMPERATURE = parseFloat(process.env.DEEPSEEK_TEMPERATURE ?? '0.0');
 const MCP_COMMAND = process.env.ACP_MCP_COMMAND ?? process.env.BUZZ_ACP_MCP_COMMAND ?? 'buzz-dev-mcp';
 

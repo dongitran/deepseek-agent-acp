@@ -17,6 +17,7 @@ import { resourceFromAttributes } from '@opentelemetry/resources';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto';
 import { ATTR_SERVICE_NAME } from '@opentelemetry/semantic-conventions';
 import { PACKAGE_VERSION } from './package-info.js';
+import { DEFAULT_MODEL } from './config.js';
 import {
   PAYLOAD_MAX_CHARS,
   PAYLOAD_TRUNCATION_MARKER,
@@ -819,7 +820,7 @@ export function initTelemetry(options?: TelemetryOptions): TelemetryService | nu
 
         return {
           startLlmSpan(llmModel: string, iteration = 1, spanOptions?: LlmSpanOptions): LlmSpanHandle {
-            const effectiveModel = llmModel || modelName || process.env.DEEPSEEK_MODEL || 'deepseek-chat';
+            const effectiveModel = llmModel || modelName || process.env.DEEPSEEK_MODEL || DEFAULT_MODEL;
             const llmSpan = tracer.startSpan(`llm:${effectiveModel}`, {
               attributes: {
                 'openinference.span.kind': 'LLM',
