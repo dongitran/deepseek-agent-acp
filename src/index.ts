@@ -20,6 +20,7 @@
  *   stdio server of ACP_MCP_COMMAND, and the HTTP servers a session/new passes (src/mcp-http.ts).
  */
 
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import readline from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -347,6 +348,27 @@ function sendResponse(id?: string | number, result?: unknown, error?: { code: nu
 
 function sendNotification(method: string, params: Record<string, unknown>): void {
   sendRpc({ jsonrpc: '2.0', method, params });
+}
+
+/**
+ * Text and reasoning go out as ACP's `agent_message_chunk` and `agent_thought_chunk`: a client, Buzz 1.x among them,
+ * reads only `params.update`. The chunks with one `messageId` are one message.
+ */
+function sendChunk(
+  sessionId: string,
+  sessionUpdate: 'agent_message_chunk' | 'agent_thought_chunk',
+  messageId: string,
+  text: string
+): void {
+  sendNotification('session/update', {
+    sessionId,
+    update: { sessionUpdate, messageId, content: { type: 'text', text } }
+  });
+}
+
+/** A notice of the adapter's own: a message of its own, so a client does not run it into the model's text. */
+function sendNotice(sessionId: string, text: string): void {
+  sendChunk(sessionId, 'agent_message_chunk', randomUUID(), text);
 }
 
 /**
@@ -697,8 +719,8 @@ function logStream(model: string, stats: StreamStats): void {
 }
 
 /**
- * One attempt of a model call, to `model`. Text and reasoning deltas go out as session/update, and `progress.streamed`
- * says some did. DEEPSEEK_REQUEST_TIMEOUT_MS bounds the wait for the response headers and the silences of its stream;
+ * One attempt of a model call, to `model`. Text and reasoning deltas go out as message and thought chunks of one
+ * message, and `progress.streamed` says some did. DEEPSEEK_REQUEST_TIMEOUT_MS bounds the wait for the response headers and the silences of its stream;
  * `firstEventTimeoutMs` bounds the wait from sending the request to its first useful event, which keep-alive comments
  * never extend (parseSSEStream). A stream with no useful event at all is a failed attempt. An attempt that fails has its
  * connection closed; a finished one leaves it to be reused by the next call.
@@ -773,6 +795,8 @@ async function streamModelAnswer(
   // Stream accumulator for 3-phase events
   let accumulator: StreamAccumulator | null = null;
   let finished = false;
+  // What this answer streams to the client is one message.
+  const messageId = randomUUID();
 
   try {
     const sentAt = Date.now();
@@ -816,23 +840,11 @@ async function streamModelAnswer(
         if (event.type === 'delta') {
           if (event.reasoningDelta) {
             progress.streamed = true;
-            sendNotification('session/update', {
-              sessionId,
-              delta: {
-                type: 'thought',
-                text: event.reasoningDelta
-              }
-            });
+            sendChunk(sessionId, 'agent_thought_chunk', messageId, event.reasoningDelta);
           }
           if (event.contentDelta) {
             progress.streamed = true;
-            sendNotification('session/update', {
-              sessionId,
-              delta: {
-                type: 'text',
-                text: event.contentDelta
-              }
-            });
+            sendChunk(sessionId, 'agent_message_chunk', messageId, event.contentDelta);
           }
         }
         if (event.accumulator) {
@@ -917,13 +929,7 @@ function recordTruncatedToolCalls(ctx: TurnContext, answer: ModelAnswer): void {
     });
   }
 
-  sendNotification('session/update', {
-    sessionId: ctx.sessionId,
-    delta: {
-      type: 'text',
-      text: '\n\n*(Notice: Output reached max token length. Incomplete tool parameters have been safeguarded.)*'
-    }
-  });
+  sendNotice(ctx.sessionId, '\n\n*(Notice: Output reached max token length. Incomplete tool parameters have been safeguarded.)*');
 }
 
 /** An answer without tool calls: the model's last word in the turn. */
@@ -947,13 +953,7 @@ function recordToolCallAnswer(ctx: TurnContext, answer: ModelAnswer, toolCalls: 
 function reportBreakerTrip(ctx: TurnContext, toolName: string, breaker: ToolErrorBreaker): void {
   const why = describeBreakerRule(breaker.rule);
   console.warn(`[CIRCUIT BREAKER] Aborting turn: ${why}, the last from '${toolName}'.`);
-  sendNotification('session/update', {
-    sessionId: ctx.sessionId,
-    delta: {
-      type: 'text',
-      text: `\n\n*(Notice: Tool execution loop aborted after ${why}: ${breaker.lastError ?? ''})*`
-    }
-  });
+  sendNotice(ctx.sessionId, `\n\n*(Notice: Tool execution loop aborted after ${why}: ${breaker.lastError ?? ''})*`);
 }
 
 /**
@@ -1363,13 +1363,7 @@ async function handleSessionPrompt(id?: string | number, params?: Record<string,
         `[ITERATION LIMIT] Session ${sessionId} used all ${maxIterations.toString()} iterations of the turn. ` +
           'Ending it with stopReason max_turn_requests.'
       );
-      sendNotification('session/update', {
-        sessionId,
-        delta: {
-          type: 'text',
-          text: `\n\n*(Notice: iteration limit of ${maxIterations.toString()} reached; the turn was stopped.)*`
-        }
-      });
+      sendNotice(sessionId, `\n\n*(Notice: iteration limit of ${maxIterations.toString()} reached; the turn was stopped.)*`);
     }
     if (nudged > 0) {
       turnHandle?.recordReplyNudges(nudged);
@@ -1407,13 +1401,10 @@ async function handleSessionPrompt(id?: string | number, params?: Record<string,
     turnHandle?.end('ERROR', undefined, 'turn_failed', msg);
     void telemetryService?.backgroundFlush();
 
-    sendNotification('session/update', {
+    sendNotice(
       sessionId,
-      delta: {
-        type: 'text',
-        text: `⚠️ **DeepSeek Agent Notice:** Encountered an error during processing: ${msg}. Conversation state has been restored to last stable checkpoint.`
-      }
-    });
+      `⚠️ **DeepSeek Agent Notice:** Encountered an error during processing: ${msg}. Conversation state has been restored to last stable checkpoint.`
+    );
 
     // Known deviation, left as is: `error` is not an ACP stop reason. buzz-acp treats it as a protocol error and
     // answers by respawning this process and re-queueing the prompt with backoff, which is the retry that transient

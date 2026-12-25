@@ -221,8 +221,8 @@ test('ACP session/prompt streams content and returns final message using mock HT
     assert.equal(res.result.stopReason, 'end_turn');
 
     const textUpdates = notifications
-      .filter((n) => n.method === 'session/update' && n.params?.delta?.type === 'text')
-      .map((n) => n.params.delta.text);
+      .filter((n) => n.method === 'session/update' && n.params?.update?.sessionUpdate === 'agent_message_chunk')
+      .map((n) => n.params.update.content.text);
     assert.deepEqual(textUpdates, ['Hello ', 'from DeepSeek!']);
   } finally {
     child.kill();
@@ -370,7 +370,7 @@ test('Circuit breaker aborts when 2 consecutive identical tool errors occur', as
     assert.equal(res.result.stopReason, 'end_turn');
 
     const loopNotice = notifications.find(
-      (n) => n.method === 'session/update' && n.params?.delta?.text?.includes('Tool execution loop aborted')
+      (n) => n.method === 'session/update' && n.params?.update?.content?.text?.includes('Tool execution loop aborted')
     );
     assert.ok(loopNotice, 'Expected tool loop aborted notice');
   } finally {
@@ -924,7 +924,7 @@ test('Iteration limit ends the turn with the ACP stop reason max_turn_requests a
     assert.match(res.result.message.content, /3/, 'the notice names the limit');
     assert.doesNotMatch(res.result.message.content, /malformed JSON|BAD_/, 'raw tool output must not be returned as the answer');
     const notice = adapter.notifications.find(
-      (n) => n.method === 'session/update' && /iteration limit/i.test(n.params?.delta?.text ?? '')
+      (n) => n.method === 'session/update' && /iteration limit/i.test(n.params?.update?.content?.text ?? '')
     );
     assert.ok(notice, 'Expected an iteration limit notice in the update stream');
     assert.match(adapter.getStderr(), /Turn iteration 3\/3/);
