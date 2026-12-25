@@ -27,6 +27,19 @@ export class ModelHttpError extends Error {
   }
 }
 
+/** The configured API key cannot be used (none is set, or it is malformed): the call is not sent. */
+export class ApiKeyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ApiKeyError';
+  }
+}
+
+/** A failed call that only a new key mends: the configured one is unusable, or the API refused it (HTTP 401). */
+export function isApiKeyError(err: unknown): boolean {
+  return err instanceof ApiKeyError || (err instanceof ModelHttpError && err.status === 401);
+}
+
 /** No response headers came within DEEPSEEK_REQUEST_TIMEOUT_MS. */
 export class ModelTimeoutError extends Error {
   constructor(timeoutMs: number) {

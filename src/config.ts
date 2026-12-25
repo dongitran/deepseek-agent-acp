@@ -28,6 +28,27 @@ export const PRESERVED_DEEPSEEK_CONFIG: ReadonlySet<string> = new Set([
 ]);
 
 // ============================================================================
+// API key
+// ============================================================================
+
+/**
+ * What stops `key` from being used, or null. The key is sent in an HTTP header as it is, so it has to be one run of
+ * visible ASCII: a space, a line break or any other character means something else got into it.
+ */
+export function apiKeyProblem(key: string): string | null {
+  if (key === '') {
+    return 'DEEPSEEK_API_KEY is missing or empty. Cannot authenticate with DeepSeek API.';
+  }
+  if (!/^[\x21-\x7e]+$/.test(key)) {
+    return (
+      'DEEPSEEK_API_KEY is malformed: it holds a space, a line break or another character that is not part of an ' +
+      'API key. Set it to the key alone and restart the agent.'
+    );
+  }
+  return null;
+}
+
+// ============================================================================
 // Model
 // ============================================================================
 
