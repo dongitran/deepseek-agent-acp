@@ -460,8 +460,9 @@ async function handleRpcMessage(rpc: JSONRPCRequest): Promise<void> {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`Error handling method ${method}: ${msg}`);
     if (id !== undefined && id !== null) {
+      // Not -32000: ACP reads that code as "sign in first".
       sendResponse(id, null, {
-        code: -32000,
+        code: -32603,
         message: msg
       });
     }
@@ -1257,7 +1258,7 @@ async function handleSessionPrompt(id?: string | number, params?: Record<string,
   // Guard against concurrent session/prompt calls on the same session
   if (session.activePromptId) {
     sendResponse(id, null, {
-      code: -32000,
+      code: -32600,
       message: `Session ${sessionId} is busy processing prompt ${String(session.activePromptId)}`
     });
     return;
