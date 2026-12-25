@@ -4,8 +4,10 @@
  *
  * - One `initialize` per server and session, never a second one: Buzz 1.x's server admits one MCP session per token and
  *   stops itself when another arrives (block/buzz-app, src-tauri/src/host_mcp.rs).
- * - The server's URL and headers never reach a log, a trace or the model: a failure is described by its kind (HTTP
- *   status, network error code, timeout), and the header values and URL are redacted from whatever the server sends.
+ * - A failure is described by its kind (HTTP status, network error code, timeout), and every header value and the URL
+ *   are cut from error messages.
+ * - In what a server sends the model, credentials and the URL quoted whole are redacted. Tool names, argument names and
+ *   allowed values are never rewritten, since they go back to the server.
  */
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -70,7 +72,7 @@ export function readMcpServers(value: unknown): { http: HttpMcpServer[]; skipped
 }
 
 // ============================================================================
-// Keeping the URL and headers out of everything
+// Keeping credentials and the URL out of logs, traces and the model
 // ============================================================================
 
 /** Headers that say what is accepted or who is asking, not who may ask: their values are ordinary words. */
@@ -87,54 +89,107 @@ const PLAIN_HEADERS = new Set([
 /** A shorter value would cut pieces out of ordinary text. */
 const MIN_SECRET_CHARS = 8;
 
+/**
+ * The last word of a header or query parameter name that holds a credential (`X-API-Key`, `access_token`, `authtoken`).
+ * Other values are settings, such as GitHub's `X-MCP-Toolsets` or a region: a server's text may well quote them.
+ */
+const CREDENTIAL_WORD =
+  /^(?:auth|authorization|bearer|jwt|key|pass|pat|pwd|sig|(?:access|api|app|auth|private|secret)key|\w*(?:cookie|credentials?|passwd|password|secret|signature|token))$/;
+
+/** A value sent with an auth scheme is a credential whatever its header is called. */
+const SCHEME_VALUE = /^\s*(?:apikey|basic|bearer|digest|token)\s+\S{8,}/i;
+
+/** Long, with letters and digits: a generated key, not a word someone may also use as an allowed value. */
+const TOKEN_SHAPE = /^(?=.*[a-z])(?=.*\d)\S{16,}$/i;
+
+/** After a URL: what makes it the start of a longer link, which is another page, and not the URL itself. */
+const URL_CONTINUES = String.raw`(?![\w~%-]|[./:][\w~%-])`;
+
+function namesCredential(name: string): boolean {
+  const words = name
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    // A trailing version or hash size (`-v2`, `-256`) does not change what a header holds.
+    .filter((word) => !/^v?\d*$/.test(word));
+  return CREDENTIAL_WORD.test(words.at(-1) ?? '');
+}
+
 interface Redaction {
-  /** Redacted from the tools a server lists and from their results. */
-  content: string[];
-  /** Redacted from error messages too: the host alone says where the server is. */
+  /** Cut from descriptions and results: the credentials, and the URL where it stands whole. */
+  content: Array<string | RegExp>;
+  /** A tool that quotes one of these in a name or value is not offered: there it cannot be cut. */
+  tokens: string[];
+  /** Cut from error messages: every header value and part of the URL. */
   errors: string[];
 }
 
 function longestFirst(values: Iterable<string>): string[] {
-  // Each also as JSON writes it: tool lists and error results are redacted as JSON text.
+  // Each also as JSON writes it: tool definitions and error results are searched as JSON text.
   const forms = [...values].flatMap((value) => [value, JSON.stringify(value).slice(1, -1)]);
   return [...new Set(forms)].filter((value) => value.length >= MIN_SECRET_CHARS).sort((a, b) => b.length - a.length);
 }
 
+function wholeUrl(url: string): RegExp {
+  return new RegExp(url.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`) + URL_CONTINUES);
+}
+
 function redactionOf(server: HttpMcpServer): Redaction {
-  const secrets: string[] = [];
+  const credentials: string[] = [];
+  const settings: string[] = [];
+  const urls: string[] = [];
+  const addresses: string[] = [];
   for (const header of Array.isArray(server.headers) ? (server.headers as unknown[]) : []) {
     const { name, value } = (header ?? {}) as { name?: unknown; value?: unknown };
     if (typeof value !== 'string' || PLAIN_HEADERS.has(String(name).toLowerCase())) {
       continue;
     }
+    const list = namesCredential(String(name)) || SCHEME_VALUE.test(value) ? credentials : settings;
     // The whole value and its pieces: a server may echo the token without its `Bearer `, or what follows `=` alone.
     for (const piece of [value, ...value.split(/[\s;,]+/)]) {
-      secrets.push(piece, piece.slice(piece.indexOf('=') + 1).replace(/^"|"$/g, ''));
+      list.push(piece, piece.slice(piece.indexOf('=') + 1).replace(/^"|"$/g, ''));
     }
   }
-  const errorOnly: string[] = [];
   if (typeof server.url === 'string') {
-    errorOnly.push(server.url);
+    addresses.push(server.url);
     try {
       const url = new URL(server.url);
-      errorOnly.push(url.href, url.host);
-      secrets.push(url.password, ...url.searchParams.values(), ...url.pathname.split('/').filter((s) => s.length >= 16));
+      addresses.push(url.href, url.host, ...url.pathname.split('/').filter((s) => s.length >= 16));
+      credentials.push(url.password);
+      for (const [name, value] of url.searchParams) {
+        (namesCredential(name) ? credentials : settings).push(value);
+      }
       // A bare origin would also match every other page of it that a tool mentions.
       if (url.pathname !== '/' || url.search) {
-        secrets.push(server.url, url.href);
+        urls.push(server.url, url.href);
       }
       if (url.pathname !== '/') {
-        secrets.push(url.origin + url.pathname);
+        urls.push(url.origin + url.pathname);
       }
     } catch {
       // Not a URL: the string itself is all there is to redact.
     }
   }
-  return { content: longestFirst(secrets), errors: longestFirst([...secrets, ...errorOnly]) };
+  return {
+    content: [...longestFirst(urls).map(wholeUrl), ...longestFirst(credentials)],
+    tokens: longestFirst(credentials).filter((value) => TOKEN_SHAPE.test(value)),
+    errors: longestFirst([...credentials, ...settings, ...urls, ...addresses])
+  };
 }
 
-function redact(text: string, secrets: string[]): string {
-  return secrets.reduce((rest, secret) => rest.split(secret).join('[redacted]'), text);
+function redact(text: string, secrets: ReadonlyArray<string | RegExp>): string {
+  return secrets.reduce<string>((rest, secret) => rest.split(secret).join('[redacted]'), text);
+}
+
+/**
+ * A tool as the model may see it. Only its prose (descriptions and titles) is cut: its name, argument names and allowed
+ * values go back to the server as they are, so a tool that quotes a token in one of them is not offered (null).
+ */
+function withoutSecrets({ name, description, inputSchema }: Tool, redaction: Redaction): Tool | null {
+  const text = JSON.stringify({ name, description, inputSchema }, (key, value: unknown) =>
+    (key === 'description' || key === 'title') && typeof value === 'string' ? redact(value, redaction.content) : value
+  );
+  return redaction.tokens.some((token) => text.includes(token)) ? null : (JSON.parse(text) as Tool);
 }
 
 /** The code of a network failure (`fetch failed` carries it on its cause), such as ECONNREFUSED. */
@@ -306,7 +361,14 @@ export class HttpMcpClient extends McpClient {
       }
     }
     // A description or schema is the server's text too, and reaches the model and the traces.
-    return JSON.parse(redact(JSON.stringify(tools), this.redaction.content)) as Tool[];
+    const offered = tools.flatMap((tool) => withoutSecrets(tool, this.redaction) ?? []);
+    if (offered.length < tools.length) {
+      process.stderr.write(
+        `[deepseek-acp:WARN] MCP server "${this.mcpCommand}": ${(tools.length - offered.length).toString()} tool(s) ` +
+          'not offered, as they quote a token in a name or value.\n'
+      );
+    }
+    return offered;
   }
 
   private reasonOf(err: unknown): string {

@@ -171,8 +171,12 @@ Buzz 1.x gives an agent its own tools that way, and runs only an agent whose `in
 - A server that cannot be connected within `MCP_CONNECT_TIMEOUT_MS` is reported to the client (`_meta.extensionResults`)
   and to the model, and the session runs without it. When none of them connects, `session/new` answers an error
   (`-32603`) that names each one and why (`connection refused`, `HTTP 401`, `timed out`, …).
-- URLs and headers are never logged or traced. Header values of 8 characters or more and secrets in a URL are also
-  replaced by `[redacted]` in whatever a server sends back (tool descriptions, results, errors).
+- A server's URL and headers are not logged, and error messages from it lose the URL and every header value. In the
+  tool descriptions and results a server sends, credentials and the URL itself are replaced by `[redacted]`. A credential
+  is a `Bearer`, `Basic` or similar value, or the value of a header or URL parameter whose name ends in a word such as
+  `Authorization`, `Cookie`, `key`, `token`, `secret` or `password`; other header values stay.
+- Tool names, argument names and allowed values are never rewritten, since they go back to the server. A tool that quotes
+  a token there is not offered.
 - The adapter sends `initialize` once per server and session, never again: Buzz 1.x's server stops when it gets a second
   one. So a server that restarts in the middle of a session fails its calls until a new session.
 - `session/close` ends a running turn as `cancelled`, tells the server to stop its call, and ends the connections.

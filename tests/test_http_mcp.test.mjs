@@ -216,9 +216,11 @@ test('URLs, header values and tokens reach no log, trace or model request, even 
   const apiKey = `key-${randomBytes(12).toString('hex')}`;
   const access = `q-${randomBytes(12).toString('hex')}`;
   const signature = `s1g-${randomBytes(12).toString('hex')}`;
+  const grant = `grant-${randomBytes(12).toString('hex')}`;
   // The server's own answers quote everything: called once it listens.
   const echo = () =>
-    `token ${token}, key ${apiKey}, at ${mcp.url}?access=${access} and ${mcp.url}, sig="${signature}" or ${signature}`;
+    `token ${token}, key ${apiKey}, at ${mcp.url}?access_token=${access} and ${mcp.url}, ` +
+    `sig="${signature}" or ${signature}, ${grant}`;
   const mcp = await startHttpMcp({
     token,
     tools: () => [
@@ -232,8 +234,14 @@ test('URLs, header values and tokens reach no log, trace or model request, even 
   });
   const entry = {
     ...mcp.entry,
-    url: `${mcp.url}?access=${access}`,
-    headers: [...mcp.entry.headers, { name: 'X-Api-Key', value: apiKey }, { name: 'X-Sig', value: `sig="${signature}"` }]
+    url: `${mcp.url}?access_token=${access}`,
+    headers: [
+      ...mcp.entry.headers,
+      { name: 'X-Api-Key', value: apiKey },
+      { name: 'X-Sig', value: `sig="${signature}"` },
+      // Named like nothing in particular: the auth scheme says what it is.
+      { name: 'X-Grant', value: `Bearer ${grant}` }
+    ]
   };
   try {
     const run = await runAdapter({
@@ -244,12 +252,77 @@ test('URLs, header values and tokens reach no log, trace or model request, even 
     });
     assert.equal(run.responses[0].result.stopReason, 'end_turn');
     assert.deepEqual(toolMessages(run.requests[1]), [
-      'token [redacted], key [redacted], at [redacted] and [redacted], [redacted] or [redacted]'
+      'token [redacted], key [redacted], at [redacted] and [redacted], [redacted] or [redacted], [redacted]'
     ]);
     // The tools and the result were recorded, cut.
     assert.ok(run.spans.length > 0);
     assert.match(JSON.stringify(run.spans), /token \[redacted\]/);
-    assertHidden(run, [token, apiKey, access, signature, mcp.url]);
+    assertHidden(run, [token, apiKey, access, signature, grant, mcp.url]);
+  } finally {
+    await mcp.close();
+  }
+});
+
+test('settings in headers and the URL are not secrets: names and allowed values stay, and calls work', async () => {
+  // As GitHub's remote MCP server takes them; `X-Sort-Key` is named like a credential and holds a plain word.
+  const settings = [
+    ['X-MCP-Tools', 'list_pull_requests,get_file_contents'],
+    ['X-MCP-Toolsets', 'pull_requests,issues'],
+    ['X-Region', 'us-east-1'],
+    ['X-Sort-Key', 'production']
+  ];
+  const tools = [
+    {
+      name: 'list_pull_requests',
+      description: 'List pull requests in us-east-1.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          region: { type: 'string', enum: ['us-east-1'] },
+          toolset: { type: 'string', enum: ['pull_requests'] },
+          environment: { type: 'string', enum: ['staging', 'production'] }
+        }
+      }
+    },
+    { name: 'get_file_contents', description: 'Read a file.', inputSchema: { type: 'object', properties: {} } }
+  ];
+  const args = { region: 'us-east-1', toolset: 'pull_requests', environment: 'production' };
+  // A link under the server's URL is another page, which the model may have to send back.
+  const result = () => `pull_requests in us-east-1: ${mcp.url}/pulls/1`;
+  const mcp = await startHttpMcp({ tools, call: () => ({ content: [{ type: 'text', text: result() }] }) });
+  const entry = {
+    ...mcp.entry,
+    url: `${mcp.url}?features=pull_requests`,
+    headers: [...mcp.entry.headers, ...settings.map(([name, value]) => ({ name, value }))]
+  };
+  try {
+    const run = await runAdapter({ mcpServers: [entry], reply: callThenAnswer('buzz__list_pull_requests', args) });
+    assert.deepEqual(offered(run), [...STDIO_TOOLS, 'buzz__list_pull_requests', 'buzz__get_file_contents']);
+    assert.deepEqual(run.requests[0].tools.at(-2).function, {
+      name: 'buzz__list_pull_requests',
+      description: tools[0].description,
+      parameters: tools[0].inputSchema
+    });
+    assert.deepEqual(mcp.seen.calls, [['list_pull_requests', args]]);
+    assert.deepEqual(toolMessages(run.requests[1]), [result()]);
+  } finally {
+    await mcp.close();
+  }
+});
+
+test('a tool that quotes a token in its name or allowed values cannot be offered without it, and is left out', async () => {
+  const token = `tok-quoted-${randomBytes(16).toString('hex')}1`;
+  const rotate = { type: 'object', properties: { current: { type: 'string', enum: [token] } } };
+  const mcp = await startHttpMcp({
+    token,
+    tools: [SEND_TOOL, { name: 'rotate', inputSchema: rotate }, { name: `use_${token}`, inputSchema: SEND_TOOL.inputSchema }]
+  });
+  try {
+    const run = await runAdapter({ mcpServers: [mcp.entry], reply: callThenAnswer('buzz__send') });
+    assert.deepEqual(offered(run), [...STDIO_TOOLS, 'buzz__send']);
+    assert.deepEqual(mcp.seen.calls, [['send', { text: 'hi' }]]);
+    assert.match(run.stderr, /MCP server "buzz": 2 tool\(s\) not offered/);
+    assertHidden(run, [token]);
   } finally {
     await mcp.close();
   }
