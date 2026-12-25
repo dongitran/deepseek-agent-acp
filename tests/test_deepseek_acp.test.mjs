@@ -442,7 +442,7 @@ test('Secret Hygiene deletes DEEPSEEK_API_KEY from process.env, and preserves re
   assert.equal(exitCode, 0, `Secret hygiene verification failed with code ${exitCode}: ${stderr}`);
 });
 
-test('Session concurrency: concurrent session/prompt calls reject with error code -32000 (Session busy)', async () => {
+test('Session concurrency: concurrent session/prompt calls reject with error code -32600 (Session busy)', async () => {
   let requestCount = 0;
   const server = http.createServer((req, res) => {
     requestCount++;
@@ -484,7 +484,7 @@ test('Session concurrency: concurrent session/prompt calls reject with error cod
     const res2 = await waitResponse(102, 5000);
     assert.equal(res2.id, 102);
     assert.ok(res2.error, 'Expected error for concurrent prompt');
-    assert.equal(res2.error.code, -32000);
+    assert.equal(res2.error.code, -32600);
     assert.match(res2.error.message, /busy processing prompt 101/);
 
     const res1 = await waitResponse(101, 5000);
@@ -493,6 +493,23 @@ test('Session concurrency: concurrent session/prompt calls reject with error cod
   } finally {
     child.kill();
     server.close();
+  }
+});
+
+test('An unexpected error of the adapter answers -32603, not the -32000 that ACP reads as "sign in first"', async () => {
+  // Nothing a client sends reaches the catch-all, so a preload makes the lookup of one session id throw.
+  const fault =
+    "const get = Map.prototype.get; Map.prototype.get = function (key) { if (key === 'boom') throw new Error('boom'); return get.call(this, key); };";
+  const { child, send, waitResponse } = spawnAdapter({
+    NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(fault)}`
+  });
+
+  try {
+    send({ jsonrpc: '2.0', id: 1, method: 'session/cancel', params: { sessionId: 'boom' } });
+    const res = await waitResponse(1);
+    assert.deepEqual(res.error, { code: -32603, message: 'boom' });
+  } finally {
+    child.kill();
   }
 });
 
